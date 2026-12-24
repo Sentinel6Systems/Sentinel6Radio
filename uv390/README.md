@@ -8,8 +8,11 @@ The radios are programmed with Sentinel6 CPS (the folder `cps`).
 ## What it does
 
 - DMR and FM, with zones, contacts and RX group lists.
-- **SPDR**: encrypted digital voice with the open voice codec Codec 2. Only
-  radios with Sentinel6 firmware can receive it.
+- **SPDR**: a more private form of DMR voice. It encrypts the voice, the source and
+  destination IDs, the call type and the GPS position with AES-256. The Color Code,
+  the time slot and the SPDR mark are sent in clear. It uses the open voice codec
+  Codec 2 at 1200 bits per second; that rate was chosen to provide redundancy. The
+  source is in this repository, so other firmware can add it.
 - **AES-256** encryption for DMR and SPDR, with 12 key slots.
 - **Zone scan** with a priority channel.
 - **Location**: GPS position, and the distance and bearing to the caller.
