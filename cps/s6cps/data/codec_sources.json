@@ -1,0 +1,36 @@
+{
+  "about": "Where the voice codec file of the radio manufacturer can be got. Each source is tried in order. A file is used only if its SHA-256 is the one given here. To add a source, add an entry: no change to the software. Each source was checked on 2026-12-20: the same zip, byte for byte. opengd77.eu gives the file only with the address of its folder page as the Referer.",
+  "sources": [
+    {
+      "donor": "d8a653307222e576ee416ab6d4704d14758fa71c1b0e826ffd840f26266cf11f",
+      "name": "MD9600-CSV(2571V5)-V26.45.bin",
+      "site": "passion-radio.com",
+      "url": "https://www.passion-radio.com/index.php?controller=attachment&id_attachment=760",
+      "kind": "zip",
+      "member": "MD9600-CSV(2571V5)-V26.45.bin",
+      "bytes": 7096817,
+      "sha256": "ede4bbb662cc14fe28224b73279f6e57366a800f8a5bda9c38eb29d13457b468"
+    },
+    {
+      "donor": "d8a653307222e576ee416ab6d4704d14758fa71c1b0e826ffd840f26266cf11f",
+      "name": "MD9600-CSV(2571V5)-V26.45.bin",
+      "site": "opengd77.eu",
+      "url": "https://opengd77.eu/index.php?dir=MD9600_RT90/&file=210525%20MD-9600%20V4%20firmware%20for%20PLL2571.zip",
+      "referer": "https://opengd77.eu/index.php?dir=MD9600_RT90/",
+      "kind": "zip",
+      "member": "MD9600-CSV(2571V5)-V26.45.bin",
+      "bytes": 7096817,
+      "sha256": "ede4bbb662cc14fe28224b73279f6e57366a800f8a5bda9c38eb29d13457b468"
+    },
+    {
+      "donor": "d8a653307222e576ee416ab6d4704d14758fa71c1b0e826ffd840f26266cf11f",
+      "name": "MD9600-CSV(2571V5)-V26.45.bin",
+      "site": "web.archive.org (a copy of the file of passion-radio.com)",
+      "url": "https://web.archive.org/web/20261115110813id_/https://www.passion-radio.com/index.php?controller=attachment&id_attachment=760",
+      "kind": "zip",
+      "member": "MD9600-CSV(2571V5)-V26.45.bin",
+      "bytes": 7096817,
+      "sha256": "ede4bbb662cc14fe28224b73279f6e57366a800f8a5bda9c38eb29d13457b468"
+    }
+  ]
+}

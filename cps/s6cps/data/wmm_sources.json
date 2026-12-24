@@ -1,0 +1,25 @@
+{
+  "note": "Where a newer World Magnetic Model is looked for (core/wmm.py). Each address is a page that links the coefficient zip and the test value file, or one of those files. GeographicLib's list on SourceForge links its zips (NAME.wmm with NAME.wmm.cof); its coefficients count, its test values are NOAA's. A model is taken only when 2 sites give the same coefficients and the same test values. The operator's own lines in sources.txt (wmm <https address>) are tried first.",
+  "sources": [
+    {
+      "site": "ncei.noaa.gov",
+      "url": "https://www.ncei.noaa.gov/products/world-magnetic-model/wmm-coefficients"
+    },
+    {
+      "site": "ncei.noaa.gov",
+      "url": "https://www.ncei.noaa.gov/products/world-magnetic-model"
+    },
+    {
+      "site": "web.archive.org",
+      "url": "https://web.archive.org/web/2099/https://www.ncei.noaa.gov/products/world-magnetic-model/wmm-coefficients"
+    },
+    {
+      "site": "web.archive.org",
+      "url": "https://web.archive.org/web/2099/https://www.ncei.noaa.gov/products/world-magnetic-model"
+    },
+    {
+      "site": "sourceforge.net",
+      "url": "https://sourceforge.net/projects/geographiclib/files/magnetic-distrib/"
+    }
+  ]
+}

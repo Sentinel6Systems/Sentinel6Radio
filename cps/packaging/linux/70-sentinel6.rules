@@ -1,0 +1,7 @@
+# Sentinel6 CPS: gives the user at the computer access to a radio with
+# Sentinel6 firmware. Written by Help > Set Up This Computer.
+# Normal mode: the USB serial port of the radio (USB ID 1fc9:0094).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1fc9", ATTRS{idProduct}=="0094", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1fc9", ATTR{idProduct}=="0094", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Firmware Update mode (USB ID 0483:df11).
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", MODE="0660", TAG+="uaccess"

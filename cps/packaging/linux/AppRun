@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts the program that is in this AppImage. The USB library of the AppImage is used if the system has none.
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$HERE/usr/lib/s6cps/_internal"
+# The file picker of the desktop. The GTK plugin of Qt can't load here: the GTK of the computer needs a newer
+# GLib than the one in the AppImage. The portal plugin asks the desktop for its picker over D-Bus instead.
+# With no portal on the computer, Qt shows its own picker.
+export QT_QPA_PLATFORMTHEME=xdgdesktopportal
+exec "$HERE/usr/lib/s6cps/s6cps" "$@"

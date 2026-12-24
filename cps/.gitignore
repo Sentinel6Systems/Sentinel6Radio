@@ -1,0 +1,20 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Never in this repository: key material, radio images, firmware, codec donor.
+*.dec
+*.img
+*.bin
+*.rdt
+backups/
+keys/
+*.s6keys
+key-ledger.tsv
+encryption-keys.json
+
+# The words that are never published (packaging/make-publish-copy.py).
+packaging/private-words.txt

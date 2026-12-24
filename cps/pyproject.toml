@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s6cps"
+version = "1.5.0"
+description = "Sentinel6 CPS: programming software for radios with Sentinel6 firmware"
+requires-python = ">=3.10"
+license = {text = "LicenseRef-BSD-3-Clause-NoCommercial: BSD 3-clause with a clause that forbids commercial use (see LICENSE)"}
+authors = [{name = "Sentinel6 Systems"}]
+dependencies = ["pyserial>=3.5", "pyusb>=1.2"]
+
+[project.optional-dependencies]
+# The window runs on either Qt binding (s6cps/ui/qt.py). Packaged builds use PySide6.
+gui = ["PySide6>=6.6"]
+
+[project.scripts]
+s6cps = "s6cps.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["s6cps*"]
+
+[tool.setuptools.package-data]
+s6cps = ["data/*.json", "data/guide/*.md", "data/brand/*.png", "data/firmware/*", "data/wmm/*"]

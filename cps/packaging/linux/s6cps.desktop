@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sentinel6 CPS
+Comment=Codeplug programming software for Sentinel6 firmware
+Exec=s6cps
+Icon=s6cps
+Categories=Utility;HamRadio;
+Terminal=false
+StartupWMClass=s6cps

@@ -1,0 +1,133 @@
+{
+  "comment": "Firmware builds this program recognises, matched on what the firmware reports about itself. 'built' is the build date and time text (14 digits) and is filled in once it has been read from a radio known to run that release; while it is null the version is shown as not confirmed. The 5 W and 10 W images of 1.0.0 report the same type number (6); they differ only in the revision text, by accident of how they were built. Firmware 1.1 is to report type and version properly.",
+  "builds": [
+    {
+      "platform_code": 6,
+      "revision": "5f593b2",
+      "variant": "5w",
+      "version": "1.0.0",
+      "built": "20261211214013",
+      "note": "Every 5 W development build (tyt1 to tyt24) reports this revision too. Build time read from a radio; the release image file was written 4 s after it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "UNKNOWN",
+      "variant": "10w",
+      "version": "1.0.0",
+      "built": "20261211214606",
+      "note": "The only 10 W image built so far. Build time read from a radio; the release image file was written 21 s after it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.1.0",
+      "variant": "5w",
+      "version": "1.1.0",
+      "built": null,
+      "note": "Firmware 1.1.0 reports the revision text S6-1.1.0 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.1.0",
+      "variant": "10w",
+      "version": "1.1.0",
+      "built": null,
+      "note": "Firmware 1.1.0 reports the revision text S6-1.1.0 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.1.1",
+      "variant": "5w",
+      "version": "1.1.1",
+      "built": null,
+      "note": "Firmware 1.1.1 reports the revision text S6-1.1.1 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.1.1",
+      "variant": "10w",
+      "version": "1.1.1",
+      "built": null,
+      "note": "Firmware 1.1.1 reports the revision text S6-1.1.1 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.1.2",
+      "variant": "5w",
+      "version": "1.1.2",
+      "built": null,
+      "note": "Firmware 1.1.2 reports the revision text S6-1.1.2 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.1.2",
+      "variant": "10w",
+      "version": "1.1.2",
+      "built": null,
+      "note": "Firmware 1.1.2 reports the revision text S6-1.1.2 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.2.0",
+      "variant": "5w",
+      "version": "1.2.0",
+      "built": null,
+      "note": "Firmware 1.2.0 (Admit Criteria) reports the revision text S6-1.2.0 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.2.0",
+      "variant": "10w",
+      "version": "1.2.0",
+      "built": null,
+      "note": "Firmware 1.2.0 (Admit Criteria) reports the revision text S6-1.2.0 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.3.0",
+      "variant": "5w",
+      "version": "1.3.0",
+      "built": null,
+      "note": "Firmware 1.3.0 (programmable buttons) reports the revision text S6-1.3.0 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.3.0",
+      "variant": "10w",
+      "version": "1.3.0",
+      "built": null,
+      "note": "Firmware 1.3.0 (programmable buttons) reports the revision text S6-1.3.0 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.3.1",
+      "variant": "5w",
+      "version": "1.3.1",
+      "built": null,
+      "note": "Firmware 1.3.1 (Duplex icon) reports the revision text S6-1.3.1 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.3.1",
+      "variant": "10w",
+      "version": "1.3.1",
+      "built": null,
+      "note": "Firmware 1.3.1 (Duplex icon) reports the revision text S6-1.3.1 for the 5 W and the 10 W build; bit 3 of the features is set on the 10 W build. Build time not read from a radio yet: an update with the package records it."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.5.0",
+      "variant": "5w",
+      "version": "1.5.0",
+      "built": "20261224064642",
+      "note": "Firmware 1.5.0, the first full release. The build time is the one in its update package."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.5.0",
+      "variant": "10w",
+      "version": "1.5.0",
+      "built": "20261224064642",
+      "note": "Firmware 1.5.0, the first full release. The build time is the one in its update package."
+    }
+  ]
+}
