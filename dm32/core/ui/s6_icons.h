@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Sentinel6 Systems
+// S6 icons: the set of every S6 radio, its pixels at 1 and at 2 pixels a unit. One row a word, the leftmost pixel in bit 31
+#ifndef S6_ICONS_H
+#define S6_ICONS_H
+
+#include <stdint.h>
+
+typedef struct {
+	uint8_t w, h;
+	const uint32_t *row;
+} s6_icon_t;
+
+enum {
+	ICON_ANTENNA,
+	ICON_ARROW_DOWN,
+	ICON_ARROW_UP,
+	ICON_DIRECT,
+	ICON_DUPLEX,
+	ICON_SCAN,
+	ICON_SCAN_DOT,
+	ICON_MONITOR,
+	ICON_GPS,
+	ICON_LOCK,
+	ICON_KEY,
+	ICON_KEY_CROSSED,
+	ICON_PERSON,
+	ICON_GROUP,
+	ICON_BATTERY,
+	S6_ICONS
+};
+
+static const uint32_t icon1_antenna[] = {
+	0xFE000000u, 0x54000000u, 0x38000000u, 0x10000000u, 0x10000000u, 0x10000000u, 0x10000000u, 0x10000000u,
+	0x10000000u, 0x10000000u, 0x10000000u,
+};
+static const uint32_t icon1_arrow_down[] = {
+	0x20000000u, 0x20000000u, 0x20000000u, 0x20000000u, 0xA8000000u, 0x70000000u, 0x20000000u,
+};
+static const uint32_t icon1_arrow_up[] = {
+	0x20000000u, 0x70000000u, 0xA8000000u, 0x20000000u, 0x20000000u, 0x20000000u, 0x20000000u,
+};
+static const uint32_t icon1_direct[] = {
+	0x80080000u, 0x80080000u, 0x80880000u, 0x80480000u, 0xBFE80000u, 0x80480000u, 0x80880000u, 0x80080000u,
+	0x80080000u,
+};
+static const uint32_t icon1_duplex[] = {
+	0x80080000u, 0x80080000u, 0x88880000u, 0x90480000u, 0xBFE80000u, 0x90480000u, 0x88880000u, 0x80080000u,
+	0x80080000u,
+};
+static const uint32_t icon1_scan[] = {
+	0xFF800000u, 0xFF800000u, 0x01800000u, 0x03000000u, 0x06000000u, 0x0C000000u, 0x18800000u, 0x30C00000u,
+	0x7FE00000u, 0x7FE00000u, 0x00C00000u, 0x00800000u,
+};
+static const uint32_t icon1_scan_dot[] = {
+	0xE0000000u, 0xE0000000u, 0xE0000000u,
+};
+static const uint32_t icon1_monitor[] = {
+	0x04000000u, 0x0C000000u, 0x1D000000u, 0xFC000000u, 0xFD000000u, 0xFD000000u, 0xFC000000u, 0x1D000000u,
+	0x0C000000u, 0x04000000u,
+};
+static const uint32_t icon1_gps[] = {
+	0x60000000u, 0xF0000000u, 0xF0000000u, 0x74000000u, 0x0E000000u, 0x1F000000u, 0x0E000000u, 0x05C00000u,
+	0x01E00000u, 0x01E00000u, 0x00C00000u,
+};
+static const uint32_t icon1_lock[] = {
+	0x38000000u, 0x44000000u, 0x44000000u, 0x44000000u, 0xFE000000u, 0xFE000000u, 0xEE000000u, 0xEE000000u,
+	0xFE000000u, 0xFE000000u,
+};
+static const uint32_t icon1_key[] = {
+	0x00000000u, 0x00000000u, 0x70000000u, 0x88000000u, 0x88000000u, 0x8FF00000u, 0x8FF00000u, 0x88B00000u,
+	0x70B00000u, 0x00000000u,
+};
+static const uint32_t icon1_key_crossed[] = {
+	0x00300000u, 0x00600000u, 0x70C00000u, 0x8B000000u, 0x8E000000u, 0x8DF00000u, 0x9BF00000u, 0xE8B00000u,
+	0xD0B00000u, 0x80000000u,
+};
+static const uint32_t icon1_person[] = {
+	0x0C000000u, 0x1E000000u, 0x1E000000u, 0x0C000000u, 0x00000000u, 0x3F000000u, 0x7F800000u, 0x7F800000u,
+	0x7F800000u,
+};
+static const uint32_t icon1_group[] = {
+	0x61800000u, 0xF3C00000u, 0xF3C00000u, 0x61800000u, 0x00000000u, 0xF3C00000u, 0xF3C00000u, 0xF3C00000u,
+	0xF3C00000u,
+};
+static const uint32_t icon1_battery[] = {
+	0x38000000u, 0xFE000000u, 0x82000000u, 0x82000000u, 0x82000000u, 0x82000000u, 0x82000000u, 0x82000000u,
+	0x82000000u, 0x82000000u, 0x82000000u, 0xFE000000u,
+};
+static const uint32_t icon2_antenna[] = {
+	0xFFFC0000u, 0xFFFC0000u, 0x73380000u, 0x3B700000u, 0x1FE00000u, 0x0FC00000u, 0x07800000u, 0x03000000u,
+	0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u,
+	0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u, 0x03000000u,
+};
+static const uint32_t icon2_arrow_down[] = {
+	0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u,
+	0xEDC00000u, 0xFFC00000u, 0x7F800000u, 0x3F000000u, 0x1E000000u, 0x0C000000u,
+};
+static const uint32_t icon2_arrow_up[] = {
+	0x0C000000u, 0x1E000000u, 0x3F000000u, 0x7F800000u, 0xFFC00000u, 0xEDC00000u, 0x0C000000u, 0x0C000000u,
+	0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u, 0x0C000000u,
+};
+static const uint32_t icon2_direct[] = {
+	0xC00000C0u, 0xC00000C0u, 0xC00000C0u, 0xC00000C0u, 0xC000C0C0u, 0xC001E0C0u, 0xC000F0C0u, 0xC00078C0u,
+	0xCFFFFCC0u, 0xCFFFFCC0u, 0xC00078C0u, 0xC000F0C0u, 0xC001E0C0u, 0xC000C0C0u, 0xC00000C0u, 0xC00000C0u,
+	0xC00000C0u, 0xC00000C0u,
+};
+static const uint32_t icon2_duplex[] = {
+	0xC00000C0u, 0xC00000C0u, 0xC00000C0u, 0xC00000C0u, 0xC0C0C0C0u, 0xC1E1E0C0u, 0xC3C0F0C0u, 0xC78078C0u,
+	0xCFFFFCC0u, 0xCFFFFCC0u, 0xC78078C0u, 0xC3C0F0C0u, 0xC1E1E0C0u, 0xC0C0C0C0u, 0xC00000C0u, 0xC00000C0u,
+	0xC00000C0u, 0xC00000C0u,
+};
+static const uint32_t icon2_scan[] = {
+	0xFFFFC000u, 0xFFFFC000u, 0xFFFFC000u, 0xFFFFC000u, 0x000F8000u, 0x001F8000u, 0x003F0000u, 0x007E0000u,
+	0x007C0000u, 0x00F80000u, 0x01F00000u, 0x03E00000u, 0x07E08000u, 0x0FC0C000u, 0x1F80E000u, 0x1F00F000u,
+	0x3FFFF800u, 0x3FFFFC00u, 0x3FFFFC00u, 0x3FFFF800u, 0x0000F000u, 0x0000E000u, 0x0000C000u, 0x00008000u,
+};
+static const uint32_t icon2_scan_dot[] = {
+	0xFC000000u, 0xFC000000u, 0xFC000000u, 0xFC000000u, 0xFC000000u, 0xFC000000u,
+};
+static const uint32_t icon2_monitor[] = {
+	0x00100000u, 0x00300000u, 0x00700000u, 0x00F00000u, 0x01F30000u, 0x03F30000u, 0xFFF00000u, 0xFFF00000u,
+	0xFFF30000u, 0xFFF30000u, 0xFFF30000u, 0xFFF30000u, 0xFFF00000u, 0xFFF00000u, 0x03F30000u, 0x01F30000u,
+	0x00F00000u, 0x00700000u, 0x00300000u, 0x00100000u,
+};
+static const uint32_t icon2_gps[] = {
+	0x7E000000u, 0xFF000000u, 0xFF000000u, 0xFF000000u, 0xFF000000u, 0xFF000000u, 0xFF300000u, 0x7FF80000u,
+	0x01FC0000u, 0x01FE0000u, 0x03FF0000u, 0x03FF0000u, 0x01FE0000u, 0x00FE0000u, 0x007FF800u, 0x0033FC00u,
+	0x0003FC00u, 0x0003FC00u, 0x0003FC00u, 0x0003FC00u, 0x0003FC00u, 0x0001F800u,
+};
+static const uint32_t icon2_lock[] = {
+	0x0FC00000u, 0x1FE00000u, 0x38700000u, 0x30300000u, 0x30300000u, 0x30300000u, 0x30300000u, 0x30300000u,
+	0xFFFC0000u, 0xFFFC0000u, 0xFFFC0000u, 0xFFFC0000u, 0xFCFC0000u, 0xFCFC0000u, 0xFCFC0000u, 0xFCFC0000u,
+	0xFFFC0000u, 0xFFFC0000u, 0xFFFC0000u, 0xFFFC0000u,
+};
+static const uint32_t icon2_key[] = {
+	0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x1E000000u, 0x3F000000u, 0x73800000u, 0x61800000u,
+	0xE1C00000u, 0xC0C00000u, 0xC0FFFF00u, 0xC0FFFF00u, 0xC0FFFF00u, 0xE1FFFF00u, 0x6180CF00u, 0x7380CF00u,
+	0x3F00CF00u, 0x1E00CF00u, 0x00000000u, 0x00000000u,
+};
+static const uint32_t icon2_key_crossed[] = {
+	0x00000600u, 0x00000F00u, 0x00001E00u, 0x00003C00u, 0x1E007800u, 0x3F01F000u, 0x7383C000u, 0x61878000u,
+	0xE18F0000u, 0xC01E0000u, 0xC07CFF00u, 0xC0F1FF00u, 0xC1E3FF00u, 0xE3CFFF00u, 0x4780CF00u, 0x1F00CF00u,
+	0x3C00CF00u, 0x7800CF00u, 0xF0000000u, 0x60000000u,
+};
+static const uint32_t icon2_person[] = {
+	0x00F00000u, 0x01F80000u, 0x03FC0000u, 0x03FC0000u, 0x03FC0000u, 0x03FC0000u, 0x01F80000u, 0x00F00000u,
+	0x00000000u, 0x00000000u, 0x1FFF8000u, 0x3FFFC000u, 0x3FFFC000u, 0x3FFFC000u, 0x3FFFC000u, 0x3FFFC000u,
+	0x3FFFC000u, 0x3FFFC000u,
+};
+static const uint32_t icon2_group[] = {
+	0x3C03C000u, 0x7E07E000u, 0xFF0FF000u, 0xFF0FF000u, 0xFF0FF000u, 0xFF0FF000u, 0x7E07E000u, 0x3C03C000u,
+	0x00000000u, 0x00000000u, 0xFF0FF000u, 0xFF0FF000u, 0xFF0FF000u, 0xFF0FF000u, 0xFF0FF000u, 0xFF0FF000u,
+	0xFF0FF000u, 0xFF0FF000u,
+};
+static const uint32_t icon2_battery[] = {
+	0x0FC00000u, 0x0FC00000u, 0xFFFC0000u, 0xFFFC0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u,
+	0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u,
+	0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xC00C0000u, 0xFFFC0000u, 0xFFFC0000u,
+};
+
+// [pixels a unit - 1][icon]
+static const s6_icon_t s6_icons[2][S6_ICONS] = {
+	{
+		{ 7, 11, icon1_antenna },
+		{ 5, 7, icon1_arrow_down },
+		{ 5, 7, icon1_arrow_up },
+		{ 13, 9, icon1_direct },
+		{ 13, 9, icon1_duplex },
+		{ 11, 12, icon1_scan },
+		{ 3, 3, icon1_scan_dot },
+		{ 8, 10, icon1_monitor },
+		{ 11, 11, icon1_gps },
+		{ 7, 10, icon1_lock },
+		{ 12, 10, icon1_key },
+		{ 12, 10, icon1_key_crossed },
+		{ 10, 9, icon1_person },
+		{ 10, 9, icon1_group },
+		{ 7, 12, icon1_battery },
+	},
+	{
+		{ 14, 22, icon2_antenna },
+		{ 10, 14, icon2_arrow_down },
+		{ 10, 14, icon2_arrow_up },
+		{ 26, 18, icon2_direct },
+		{ 26, 18, icon2_duplex },
+		{ 22, 24, icon2_scan },
+		{ 6, 6, icon2_scan_dot },
+		{ 16, 20, icon2_monitor },
+		{ 22, 22, icon2_gps },
+		{ 14, 20, icon2_lock },
+		{ 24, 20, icon2_key },
+		{ 24, 20, icon2_key_crossed },
+		{ 20, 18, icon2_person },
+		{ 20, 18, icon2_group },
+		{ 14, 24, icon2_battery },
+	},
+};
+
+#endif

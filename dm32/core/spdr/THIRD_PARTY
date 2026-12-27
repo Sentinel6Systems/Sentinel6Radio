@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Sentinel6 Systems
+# Third-party code in SPDR, shown on Settings > Advanced > About (tools/gen_about.py): the voice coder, core/spdr/spdr_c2fix.c
+# (.h, _tables.h), is Codec 2 1200 written anew in whole numbers. It is derived from Codec 2 1.2.0 (its steps and its
+# codebooks; Copyright David Rowe and others), so LGPL-2.1: LICENSES/LGPL-2.1-only.txt.
+Codec 2: LGPL-2.1
