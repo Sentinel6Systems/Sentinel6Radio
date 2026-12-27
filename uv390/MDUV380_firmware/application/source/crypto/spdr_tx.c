@@ -41,6 +41,7 @@ static spdrTxSetup_t txStart(spdrTx_t *tx, const uint8_t *key, uint8_t rate, boo
 	tx->flagsEnc = (uint8_t)(flags ^ tx->call.e[6]);
 	spdr_pi_build(tx->call.e, tx->call.v0, flags, tx->pi10);
 	tx->l = 0;
+	tx->voiceSent = false;
 	tx->qIn = 0;
 	tx->qOut = 0;
 	tx->framesVoice = tx->framesSilence = tx->framesDropped = 0;
@@ -51,7 +52,7 @@ static spdrTxSetup_t txStart(spdrTx_t *tx, const uint8_t *key, uint8_t rate, boo
 
 static bool txArgsBad(const uint8_t *key, uint8_t rate)
 {
-	return ((key == NULL) || (spdr_rate_ok(rate) == false)); // 1.3.65: 1200 only
+	return ((key == NULL) || (spdr_rate_ok(rate) == false));
 }
 
 spdrTxSetup_t spdr_tx_setup(spdrTx_t *tx, const uint8_t *key, uint32_t radioId, uint32_t t, uint8_t noise,
@@ -168,6 +169,7 @@ void spdr_tx_burst(spdrTx_t *tx, int burst, uint8_t out27[27])
 		memset(out27, 0, 27);
 		return;
 	}
+	tx->voiceSent = true;
 	if (burst == 0)
 	{
 		uint16_t w12[SPDR_LE_WORDS];

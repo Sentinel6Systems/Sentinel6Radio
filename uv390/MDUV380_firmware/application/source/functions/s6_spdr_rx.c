@@ -12,6 +12,7 @@
 #include "crypto/spdr_rx.h"
 #include "crypto/spdr_pos.h"
 #include "functions/s6_spdr_callcard.h"
+#include "functions/s6_spdr_both_rx.h"
 
 static spdrRx_t s6Rx;
 static spdrRxAsm_t s6Asm;
@@ -42,6 +43,7 @@ void s6SpdrRxChannel(const uint8_t *key, uint32_t ownId, uint32_t contactId, con
 {
 	heard(); // a reception starts
 	spdr_rx_channel(&s6Rx, key, ownId, contactId, groups, numGroups);
+	s6R32Channel(key, ownId, contactId, groups, numGroups);
 }
 
 void s6SpdrRxLc(const uint8_t lc9[9], bool isHeader)
@@ -51,6 +53,7 @@ void s6SpdrRxLc(const uint8_t lc9[9], bool isHeader)
 		heard();
 	}
 	spdr_rx_lc(&s6Rx, lc9, isHeader);
+	s6R32Lc(lc9);
 }
 
 void s6SpdrRxPi(const uint8_t pi10[10])
@@ -58,6 +61,7 @@ void s6SpdrRxPi(const uint8_t pi10[10])
 	uint32_t now = ticksGetMillis();
 	s6LastBurstMs = now; // heard(): the 390 ms end
 	spdr_rx_pi(&s6Rx, pi10, now);
+	s6R32Pi(pi10);
 }
 
 // 1.3.38 (M5): the receiver counts superframes from its own time of the voice bursts (spdr_rx.c, RX-D); s6LastBurstMs
@@ -81,7 +85,17 @@ void s6SpdrRxEnd(void)
 
 bool s6SpdrRxPlaying(void)
 {
-	return spdr_rx_playing(&s6Rx);
+	return (spdr_rx_playing(&s6Rx) || s6R32Playing());
+}
+
+bool s6SpdrRxIsBoth(void)
+{
+	return s6R32Playing();
+}
+
+bool s6SpdrRxWantsBoth(void)
+{
+	return (spdr_rx_playing(&s6Rx) == false);
 }
 
 void s6SpdrWipe(void *p, unsigned int n)
@@ -93,6 +107,10 @@ uint32_t s6SpdrRxCallNumber(void)
 {
 	uint32_t n;
 
+	if (s6R32Playing())
+	{
+		return (s6R32CallNo() | 0xC0000000U);
+	}
 	taskENTER_CRITICAL();
 	n = (spdr_rx_playing(&s6Rx) ? (s6Rx.plays | 0x80000000U) : 0U);
 	taskEXIT_CRITICAL();
@@ -121,14 +139,23 @@ static void positionTask(void)
 	int32_t lat = 0, lon = 0;
 
 	bool priv = false;
+	uint8_t v0[8];
 
 	taskENTER_CRITICAL();
-	if (spdr_rx_ids(&s6Rx, &dst, &src, &priv) && ((src & 0xFFFFFFU) != 0U)) // the call plays: its decrypted caller
+	if (s6R32Ids(&dst, &src, &priv, v0) && ((src & 0xFFFFFFU) != 0U)) // a call at 3200
+	{
+		s6CcPlaying(&s6Card, (src & 0xFFFFFFU), priv, v0);
+	}
+	else if (spdr_rx_ids(&s6Rx, &dst, &src, &priv) && ((src & 0xFFFFFFU) != 0U)) // the call plays: its decrypted caller
 	{
 		s6CcPlaying(&s6Card, (src & 0xFFFFFFU), priv, s6Rx.v0);
 	}
 	else
 	{
+		if (s6Card.wait.have && spdr_rx_refused_v0(&s6Rx, s6Card.wait.v0) && (s6R32KnowsV0(s6Card.wait.v0) == false))
+		{
+			s6CcWaitDrop(&s6Card); // 1.5.1: a call at a wrong rate shows nothing
+		}
 		s6CcNotPlaying(&s6Card, now); // the over ended: shown S6_SPDR_POS_SHOW_MS more, then wiped
 	}
 	bool ready = s6PosReady;
@@ -163,6 +190,28 @@ static void positionTask(void)
 	spdr_rx_wipe(&lon, sizeof(lon));
 }
 
+void s6SpdrCardForget(void)
+{
+	taskENTER_CRITICAL();
+	spdr_rx_end(&s6Rx);
+	s6R32Stop();
+	spdr_pos_asm_wipe(&s6PosAsm);
+	spdr_rx_wipe(s6PosPkt, sizeof(s6PosPkt));
+	s6PosReady = false;
+	s6CcForget(&s6Card);
+	taskEXIT_CRITICAL();
+}
+
+static void cardViewOut(const s6CcView_t *v, s6SpdrCardView_t *out)
+{
+	out->live = v->live;
+	out->privateCall = v->privateCall;
+	out->src = v->src;
+	out->pos = (uint8_t)v->pos;
+	out->latDeg = (double)v->latE7 / 10000000.0;
+	out->lonDeg = (double)v->lonE7 / 10000000.0;
+}
+
 bool s6SpdrCardGet(s6SpdrCardView_t *out)
 {
 	s6CcView_t v;
@@ -173,15 +222,38 @@ bool s6SpdrCardGet(s6SpdrCardView_t *out)
 	taskEXIT_CRITICAL();
 	if (ok)
 	{
-		out->live = v.live;
-		out->privateCall = v.privateCall;
-		out->src = v.src;
-		out->pos = (uint8_t)v.pos;
-		out->latDeg = (double)v.latE7 / 10000000.0;
-		out->lonDeg = (double)v.lonE7 / 10000000.0;
+		cardViewOut(&v, out);
 	}
 	spdr_rx_wipe(&v, sizeof(v));
 	return ok;
+}
+
+void s6SpdrCardWaitRelease(void)
+{
+	taskENTER_CRITICAL();
+	s6CcWaitRelease(&s6Card);
+	taskEXIT_CRITICAL();
+}
+
+bool s6SpdrCardLoneTake(s6SpdrCardView_t *out)
+{
+	s6CcView_t v;
+	bool ok;
+
+	taskENTER_CRITICAL();
+	ok = s6CcLoneTake(&s6Card, &v);
+	taskEXIT_CRITICAL();
+	if (ok)
+	{
+		cardViewOut(&v, out);
+	}
+	spdr_rx_wipe(&v, sizeof(v));
+	return ok;
+}
+
+uint32_t s6SpdrCardCalls(void)
+{
+	return s6Card.calls;
 }
 
 uint32_t s6SpdrCardNumber(void)
@@ -199,7 +271,7 @@ uint32_t s6SpdrCardNumber(void)
 // One Codec 2 frame of sound into the sound buffers (80 samples each), at gainQ8 / 256; MUTE gives silence
 static void play(spdrAsm_t r, const uint8_t *c2, uint16_t gainQ8)
 {
-	int n = ((s6DecRate == SPDR_RATE_2400) ? 160 : 320);
+	int n = (((s6DecRate == SPDR_RATE_2400) || (s6DecRate == SPDR_RATE_3200)) ? 160 : 320);
 
 	if ((r == SPDR_ASM_NONE) || (spdrC2RxSamples() != n))
 	{
@@ -239,6 +311,57 @@ static void play(spdrAsm_t r, const uint8_t *c2, uint16_t gainQ8)
 	taskEXIT_CRITICAL();
 }
 
+// 3200: one frame each time, while there is room: a block brings six at once
+static void playBoth(void)
+{
+	uint8_t c2[SPDR32_FRAME];
+	uint16_t gain;
+
+	if ((s6R32Playing() == false) || ((WAV_BUFFER_COUNT - wavbuffer_count) < 7))
+	{
+		return;
+	}
+	spdr32Sound_t r = s6R32Take(c2, &gain);
+	if (r == SPDR32_NONE)
+	{
+		return;
+	}
+	if ((s6DecOpen == false) || (s6DecCall != s6R32CallNo()) || (s6DecRate != SPDR_RATE_3200) || (spdrC2RxSamples() == 0))
+	{
+		s6DecOpen = spdrC2RxOpen(SPDR_RATE_3200);
+		s6DecCall = s6R32CallNo();
+		s6DecRate = SPDR_RATE_3200;
+	}
+	if (wavbuffer_count == 0)
+	{
+		play(SPDR_ASM_MUTE, NULL, 0U); // a little silence first: the next block may need more time for its repair
+		play(SPDR_ASM_MUTE, NULL, 0U);
+	}
+	play(((r == SPDR32_MUTE) ? SPDR_ASM_MUTE : SPDR_ASM_PLAY), c2, gain);
+	memset(c2, 0, sizeof(c2));
+}
+
+// One radio plays one call: the newest whose key check was right
+static void newestCallWins(void)
+{
+	static bool was = false;
+
+	s6R32Task();
+	if (s6R32OpenedTake())
+	{
+		taskENTER_CRITICAL();
+		spdr_rx_end(&s6Rx);
+		taskEXIT_CRITICAL();
+	}
+	else if (s6R32Playing() && spdr_rx_playing(&s6Rx) && (was == false))
+	{
+		taskENTER_CRITICAL();
+		s6R32Stop();
+		taskEXIT_CRITICAL();
+	}
+	was = spdr_rx_playing(&s6Rx);
+}
+
 void s6SpdrRxPlay(void)
 {
 	spdrRxFrame_t f;
@@ -260,6 +383,7 @@ void s6SpdrRxPlay(void)
 	}
 	taskEXIT_CRITICAL();
 
+	newestCallWins();
 	positionTask(); // 1.3.63: a position packet heard, and the end of a shown one
 
 	while (spdr_rx_take(&s6Rx, &f))
@@ -283,7 +407,8 @@ void s6SpdrRxPlay(void)
 		memset(&f, 0, sizeof(f));
 	}
 
-	if ((s6Rx.state == SPDR_RX_IDLE) && s6DecOpen)
+	playBoth();
+	if ((s6Rx.state == SPDR_RX_IDLE) && (s6R32Playing() == false) && s6DecOpen)
 	{
 		spdrC2RxClose();
 		s6DecOpen = false;

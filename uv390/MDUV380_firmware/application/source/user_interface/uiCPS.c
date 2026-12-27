@@ -82,28 +82,14 @@ void uiCPSUpdate(uiCPSCommand_t command, int x, int y, ucFont_t fontSize, ucText
 			displayClearBuf();
 			break;
 		case CPS2UI_COMMAND_PRINT:
-			{
-#if defined(HAS_COLOURS)
-				bool dblHeight = settingsIsOptionBitSet(BIT_UI_USES_DOUBLE_HEIGHT);
-#else
-				const bool dblHeight = false;
-#endif
-
-				displayPrintCoreDoubleHeight(x, (int16_t)(y * (dblHeight ?
-#if defined(PLATFORM_VARIANT_DM1701)
-						1.8
-#else
-						2
-#endif
-						: 1)), szMsg, fontSize, alignment, isInverted, dblHeight);
-			}
+			displayPrintCore(x, y, szMsg, fontSize, alignment, isInverted);
 			break;
 		case CPS2UI_COMMAND_RENDER_DISPLAY:
 			displayRender();
-			displayLightTrigger(true);
+			displayLightTrigger(false); // S6 1.5.2: not a key
 			break;
 		case CPS2UI_COMMAND_BACKLIGHT:
-			displayLightTrigger(true);
+			displayLightTrigger(false); // S6 1.5.2: not a key
 			break;
 		case CPS2UI_COMMAND_GREEN_LED:
 			ledType = CPS_LED_GREEN;// flash green LED

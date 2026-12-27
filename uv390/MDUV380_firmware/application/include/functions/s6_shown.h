@@ -19,6 +19,21 @@ uint8_t s6ChannelKeyId(bool optionalDmrIdFlag, uint8_t chEncrypt);
 // a damaged or foreign codeplug. A digital channel with it refuses PTT with "No Key" (fail closed), never clear.
 bool s6ChannelKeyByteBad(bool optionalDmrIdFlag, uint8_t chEncrypt);
 
+// The key byte that a damaged channel or VFO record gets
+// when it is read: PTT is refused with "No Key", and every call on it is silent.
+#define S6_KEY_BYTE_DAMAGED   0xFEU
+// The key byte of a record whose old own-ID flag is set, from byte 42: 0xA1-0xAC = Key 1-12, 0xAF = clear, else damaged
+uint8_t s6ChannelKeyFromOwnIdMark(uint8_t mark);
+// The key byte after the check of the stored Channel Type (byte 24: 0 Analog, 1 Digital, 2 SPDR, else damaged)
+uint8_t s6ChannelKeyForType(uint8_t storedType, uint8_t chEncrypt);
+// The channel names a key (Key 1..12, loaded or not, or a byte that is neither a key nor Off, which shows "No
+// Key"): only calls decrypted with that key are heard there
+bool s6ChannelNamesKey(bool optionalDmrIdFlag, uint8_t chEncrypt);
+
+// S6 1.5.1: PTT is refused with "No Key". channelDigital: the channel's record; radioDigital: the mode the radio is in.
+// A Digital channel that names a key sends in DMR mode with that key.
+bool s6TxKeyRefused(bool channelDigital, bool radioDigital, bool namesKey, bool keyMissing);
+
 // 0 clear, 1 encrypted, 2 its key is not in the radio (red "KEY?"): an FM channel is 0. 1.3.41: 0 and 1 both show blue "DMR"
 uint8_t s6ChannelEncState(bool digital, uint8_t keyId, bool keyLoaded);
 
@@ -69,8 +84,10 @@ int16_t s6ShownSignalDbm(bool receiverAway, int16_t receiverDbm);
 // only. An encrypted DMR channel shows the blue "DMR" badge; the amber "ENC" badge is gone everywhere. "KEY?" (red, the
 // key is not in the radio) stays until the roadmap's key icons replace it (not decided).
 // S6 1.3.42: KEY? goes too: the badge is FM, DMR or SPDR; the key icons tell the encryption (s6KeyIcon)
-typedef enum { S6_BADGE_FM = 0, S6_BADGE_DMR, S6_BADGE_SPDR } s6Badge_t;
+// S6 1.5.2 (spec 2.2, 8b.1): "SPDR+" for SPDR at 3200, violet too (s6SpdrBadge)
+typedef enum { S6_BADGE_FM = 0, S6_BADGE_DMR, S6_BADGE_SPDR, S6_BADGE_SPDR_PLUS } s6Badge_t;
 s6Badge_t s6ModeBadge(bool isDigital, bool isSpdr, uint8_t encState);
+s6Badge_t s6SpdrBadge(s6Badge_t badge, bool channelBoth, bool callHeard, bool callBoth); // the channel's rate; while a call is heard, the call's
 const char *s6ModeBadgeText(s6Badge_t badge);
 
 // S6 1.3.42: "The whole point behind the key icon is to clearly tell the user when their

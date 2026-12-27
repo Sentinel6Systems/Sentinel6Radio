@@ -5,8 +5,8 @@
  * List: newest first, the name on the left, the age on the right ("12 s", "5 min", "3 h", "2 d"; empty when the age is
  * unknown); the last row "Clear List"; empty: "List empty". Up / Down move, Green opens, Red goes back.
  * Card (Green on a caller): "LAST HEARD", the name, "ID n", "Heard 5 min ago" (or "Heard: time unknown"), "On <channel>",
- * the distance and bearing worked out live ("12.4 km  47°T NE", or "No Location" / "My GPS: No Fix"), the caller's
- * position in the Coordinate Format. Up / Down: the next / previous caller; Red: back to the list.
+ * the caller's position in the Coordinate Format, the distance and bearing worked out live ("12.4 km  47°T NE"); each of
+ * these two is "---" when it is not known (spec 11.5). Up / Down: the next / previous caller; Red: back to the list.
  * Clear List: "Clear List?" / "Hold Green" (Green held 2 s erases the list and its flash), Red cancels.
  * The screen is redrawn once a second, so the ages and the distance stay current.
  */
@@ -30,6 +30,7 @@ static lhMode_t lhMode;
 static int lhCard;              // the caller shown on the card (list index)
 static uint32_t lhRedrawAt;
 static bool lhHolding;
+static bool lhArmed; // Green has been up since "Clear List?" opened
 static uint32_t lhHoldStart;
 
 static uint32_t lhRtcNow(void)
@@ -131,13 +132,12 @@ static void lhCardDraw(void)
 		double lat = (double)e->lat / 10000000.0, lon = (double)e->lon / 10000000.0;
 		char strip[S6_GEO_STRIP_SIZE];
 
-		s6LhRadioStrip(hasPos, lat, lon, strip);
-		displayPrintCentered(82, strip, FONT_SIZE_3);
 		if (hasPos)
 		{
 			s6GeoFormatLine(s6CoordFormatFromByte(nonVolatileSettings.coordinateFormat), lat, lon, t);
-			displayPrintCentered(104, t, FONT_SIZE_1);
 		}
+		displayPrintCentered(86, (hasPos ? t : "---"), FONT_SIZE_1_BOLD);
+		displayPrintCentered(100, (s6LhRadioStrip(hasPos, lat, lon, strip) ? strip : "---"), FONT_SIZE_1_BOLD);
 	}
 	displayThemeResetToDefault();
 	displayRender();
@@ -180,10 +180,19 @@ static void lhClearTick(uiEvent_t *ev)
 		lhDraw();
 		return;
 	}
+	if (ev->hasEvent && (ev->keys.key != KEY_GREEN))
+	{
+		keyPressDoesNothing(ev); // S6 1.5.2
+	}
 	if (keyboardRead() != KEY_GREEN)
 	{
 		lhHolding = false; // let go before the end: nothing is erased
+		lhArmed = true;
 		return;
+	}
+	if (lhArmed == false)
+	{
+		return; // S6 1.5.2: Green still held from opening it: it must be let go first
 	}
 	if (lhHolding == false)
 	{
@@ -228,13 +237,17 @@ menuStatus_t menuLastHeard(uiEvent_t *ev, bool isFirstRun)
 			}
 			else if (KEYCHECK_PRESS(ev->keys, KEY_DOWN) && (s6LastHeard.count > 0))
 			{
-				lhCard = ((lhCard + 1) % s6LastHeard.count);
+				lhCard = (((lhCard + 1) < s6LastHeard.count) ? (lhCard + 1) : lhCard); // S6 1.5.2 (C2b): stops at both ends
 				menuDataGlobal.currentItemIndex = lhCard;
 			}
 			else if (KEYCHECK_PRESS(ev->keys, KEY_UP) && (s6LastHeard.count > 0))
 			{
-				lhCard = ((lhCard + s6LastHeard.count - 1) % s6LastHeard.count);
+				lhCard = ((lhCard > 0) ? (lhCard - 1) : 0);
 				menuDataGlobal.currentItemIndex = lhCard;
+			}
+			else
+			{
+				menuKeyDoesNothing(ev); // S6 1.5.2
 			}
 			lhDraw();
 			return MENU_STATUS_SUCCESS;
@@ -262,6 +275,7 @@ menuStatus_t menuLastHeard(uiEvent_t *ev, bool isFirstRun)
 			{
 				lhMode = LH_CLEAR; // opened on Green's release: the hold starts with the next press
 				lhHolding = false;
+				lhArmed = false;
 			}
 			else
 			{
@@ -276,6 +290,7 @@ menuStatus_t menuLastHeard(uiEvent_t *ev, bool isFirstRun)
 			menuSystemPopPreviousMenu();
 			return MENU_STATUS_SUCCESS;
 		}
+		menuKeyDoesNothing(ev); // S6 1.5.2
 	}
 
 	if ((uint32_t)(ticksGetMillis() - lhRedrawAt) >= 1000U) // the ages and the distance, once a second

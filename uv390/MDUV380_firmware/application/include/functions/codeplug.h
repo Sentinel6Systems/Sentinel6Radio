@@ -39,7 +39,6 @@ extern const int CODEPLUG_MIN_VARIABLE_SQUELCH;
 extern const int CODEPLUG_MIN_PER_CHANNEL_POWER;
 
 extern const int VFO_FREQ_STEP_TABLE[8];
-extern const int VFO_SWEEP_SCAN_RANGE_SAMPLE_STEP_TABLE[7];
 
 #define CODEPLUG_ADDR_QUICKKEYS                                0x7524 // LSB,HSB
 #define CODEPLUG_QUICKKEYS_SIZE                                    10
@@ -108,7 +107,6 @@ typedef enum
 	// LibreDMR_flag1
 	CHANNEL_FLAG_OPTIONAL_DMRID = 0,
 	CHANNEL_FLAG_NO_BEEP,
-	CHANNEL_FLAG_NO_ECO,
 	CHANNEL_FLAG_OUT_OF_BAND, // MD-9600 Only
 	CHANNEL_FLAG_USE_LOCATION,
 	CHANNEL_FLAG_FORCE_DMO,
@@ -132,7 +130,7 @@ typedef enum
 // LibreDMR_flag1
 #define CODEPLUG_CHANNEL_LIBREDMR_FLAG1_OPTIONAL_DMRID           0x80
 #define CODEPLUG_CHANNEL_LIBREDMR_FLAG1_NO_BEEP                  0x40
-#define CODEPLUG_CHANNEL_LIBREDMR_FLAG1_NO_ECO                   0x20
+// 0x20: "No Eco", gone in S6 1.5.2 (Batt Saver is the same on every channel), not read
 #define CODEPLUG_CHANNEL_LIBREDMR_FLAG1_OUT_OF_BAND              0x10 // MD-9600 Only
 #define CODEPLUG_CHANNEL_LIBREDMR_FLAG1_USE_LOCATION             0x08
 #define CODEPLUG_CHANNEL_LIBREDMR_FLAG1_FORCE_DMO                0x04
@@ -211,7 +209,7 @@ typedef struct
 	uint16_t txTone;
 	uint8_t locationLon2;// Latitude MS byte
 	uint8_t admitCriteria; // TYT project (was _UNUSED_1, record byte 37): 0 Always, 1 Channel Free, 2 Color Code Free; any other value (0xFF in the VFO records) reads as Always
-	uint8_t LibreDMR_flag1; // was unmuteRule. 0x80: Optional DMRID sets, 0x40: no beep, 0x20: no Eco, 0x10: OutOfBand(MD9600 only, never saved in codeplug)
+	uint8_t LibreDMR_flag1; // was unmuteRule. 0x80: Optional DMRID sets, 0x40: no beep, 0x20: not used, 0x10: OutOfBand(MD9600 only, never saved in codeplug)
 	uint8_t rxSignaling;    // +--
 	uint8_t artsInterval;   // | These 3 bytes were repurposed for optional DMRID
 	uint8_t encrypt;        // +--
@@ -377,7 +375,7 @@ void codeplugSetUserDMRID(uint32_t dmrId);
 void codeplugGetRadioName(char *buf);
 void codeplugGetBootScreenData(char *line1, char *line2, uint8_t *displayType);
 void codeplugGetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber);
-void codeplugSetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber);
+bool codeplugSetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber);
 bool codeplugAllChannelsIndexIsInUse(int index);
 void codeplugAllChannelsIndexSetUsed(int index);
 bool codeplugChannelSaveDataForIndex(int index, CodeplugChannel_t *channelBuf);
@@ -422,6 +420,7 @@ int16_t codeplugGetLastUsedChannelNumberInCurrentZone(void);
 int16_t codeplugSetLastUsedChannelInZone(int zoneNum, int16_t channelNum);
 int16_t codeplugSetLastUsedChannelInCurrentZone(int16_t channelNum);
 bool codeplugSaveLastUsedChannelInZone(void);
+extern uint8_t lastUsedChannelInZoneData[CODEPLUG_ALL_ZONES_MAX + 1];
 
 
 #endif

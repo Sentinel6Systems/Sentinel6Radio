@@ -225,7 +225,6 @@ bool spectrumWriteRegRaw(uint8_t reg, uint8_t hi, uint8_t lo)
 uint16_t spectrumScanAnalogDwellMs = 0;
 
 /* Built-in VFO sweep step time override. See spectrum.h. 0 = stock 25 ms. */
-uint16_t spectrumSweepStepTimeMs = 0;
 
 /* Scan settling interval override. See spectrum.h. 0 = the stock 1 tick. */
 uint16_t spectrumScanSettleTicks = 0;

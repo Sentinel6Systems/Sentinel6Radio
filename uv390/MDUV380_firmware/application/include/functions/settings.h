@@ -49,7 +49,7 @@
 // S6 1.3.56 TEST-ONLY: the random generator image (never transmits, never installed for use; Makefile S6_RNG_DIAG)
 #define TYT_FIRMWARE_VERSION "1.3.56-RNGD2"
 #else
-#define TYT_FIRMWARE_VERSION "1.5.0" // TYT project: shown on the power-on screen and sent to the CPS as "S6-" + this text
+#define TYT_FIRMWARE_VERSION "1.5.2" // shown on the power-on screen and sent to the CPS as "S6-" + this text
 #endif
 #endif
 
@@ -58,7 +58,8 @@
 
 enum USB_MODE { USB_MODE_CPS, USB_MODE_HOTSPOT, USB_MODE_DEBUG };
 enum SETTINGS_UI_MODE { SETTINGS_CHANNEL_MODE = 0, SETTINGS_VFO_A_MODE, SETTINGS_VFO_B_MODE };
-enum BACKLIGHT_MODE { BACKLIGHT_MODE_AUTO = 0, BACKLIGHT_MODE_SQUELCH, BACKLIGHT_MODE_MANUAL, BACKLIGHT_MODE_BUTTONS, BACKLIGHT_MODE_NONE };
+// S6 1.5.2 (spec 2.9): 1 (Squelch) and 2 (Manual) are gone and read as Auto; the numbers stay free
+enum BACKLIGHT_MODE { BACKLIGHT_MODE_AUTO = 0, BACKLIGHT_MODE_BUTTONS = 3, BACKLIGHT_MODE_NONE = 4 };
 enum HOTSPOT_TYPE { HOTSPOT_TYPE_OFF = 0, HOTSPOT_TYPE_MMDVM, HOTSPOT_TYPE_BLUEDV };
 #define S6_DMR_POS_OFF_MARK 0xD0 // S6 1.3.5: value of settings byte dmrPosOff that turns "DMR Pos" off
 enum CONTACT_DISPLAY_PRIO { CONTACT_DISPLAY_PRIO_CC_DB_TA = 0, CONTACT_DISPLAY_PRIO_DB_CC_TA, CONTACT_DISPLAY_PRIO_TA_CC_DB, CONTACT_DISPLAY_PRIO_TA_DB_CC };
@@ -70,6 +71,8 @@ enum INFO_ON_SCREEN { INFO_ON_SCREEN_OFF = 0x00, INFO_ON_SCREEN_TS = 0x01, INFO_
 
 #if defined(HAS_GPS)
 #define SETTINGS_GPS_MODE_GET(x) ((x).gpsModeAndBaudsIndex & 0x0F)
+// S6 1.5.2 (spec 3.5): no receiver has been heard: no GPS line, icon or function
+#define GPS_IS_FITTED() (SETTINGS_GPS_MODE_GET(nonVolatileSettings) != GPS_NOT_DETECTED)
 #define SETTINGS_GPS_BAUDRATE_GET(x) (((x).gpsModeAndBaudsIndex & 0xF0) >> 4)
 #define SETTINGS_GPS_MODE_SET(x, m) (((x).gpsModeAndBaudsIndex & 0xF0) | ((m) & 0x0F))
 #define SETTINGS_GPS_BAUDRATE_SET(x, b) ((((b) & 0x0F) << 4) | ((x).gpsModeAndBaudsIndex & 0x0F))
@@ -97,7 +100,7 @@ typedef enum
 	ROAMING_MAX_NUM
 } roaming_t;
 
-#define ECO_LEVEL_MAX          5
+#define ECO_LEVEL_MAX          1 // S6 1.5.2: Batt Saver Off / On
 
 #define SETTINGS_TIMEZONE_UTC 64
 #define SETTINGS_UNITIALISED_LOCATION_LAT	0x7F000000U
@@ -177,10 +180,9 @@ typedef enum
 #endif
 	BIT_DMR_CRC_IGNORED             = (SETTINGS_BITS_BANK_0 | (1 << 12)),
 	BIT_APO_WITH_RF                 = (SETTINGS_BITS_BANK_0 | (1 << 13)),
-	BIT_SAFE_POWER_ON               = (SETTINGS_BITS_BANK_0 | (1 << 14)),
-	BIT_AUTO_NIGHT                  = (SETTINGS_BITS_BANK_0 | (1 << 15)),
-	BIT_AUTO_NIGHT_OVERRIDE         = (SETTINGS_BITS_BANK_0 | (1 << 16)),
-	BIT_AUTO_NIGHT_DAYTIME          = (SETTINGS_BITS_BANK_0 | (1 << 17)),
+	BIT_15_NOT_READ                 = (SETTINGS_BITS_BANK_0 | (1 << 15)), // S6 1.5.1: was Auto Night, which is gone; not read, the stored bit is left as it is
+	BIT_DISPLAY_MODE_SET            = (SETTINGS_BITS_BANK_0 | (1 << 16)), // Display Mode was chosen (clear: Day)
+	BIT_DISPLAY_MODE_NIGHT          = (SETTINGS_BITS_BANK_0 | (1 << 17)), // the choice: Night (clear: Day)
 	BIT_KEY_BEEP_OFF               = (SETTINGS_BITS_BANK_0 | (1 << 18)), // Phantom: key beep disabled
 	BIT_COLOUR_VOLUME_OFF          = (SETTINGS_BITS_BANK_0 | (1 << 22)), // Phantom: monochrome volume bar
 #if defined(PLATFORM_MDUV380)
@@ -202,10 +204,10 @@ typedef enum
 #endif
 	BIT_TX_INHIBIT                  = (SETTINGS_BITS_BANK_0 | (1 << 25)),
 #if defined(HAS_COLOURS) || defined(PLATFORM_MD9600)
-	BIT_DISPLAY_TIME_IN_HEADER      = (SETTINGS_BITS_BANK_0 | (1 << 26)),
+	BIT_DISPLAY_TIME_IN_HEADER      = (SETTINGS_BITS_BANK_0 | (1 << 26)), // S6 1.5.2: no effect, no radio shows a clock
 #endif
 	BIT_CHANNELS_ARE_READ_ONLY      = (SETTINGS_BITS_BANK_0 | (1 << 27)),
-	BIT_UI_USES_DOUBLE_HEIGHT       = (SETTINGS_BITS_BANK_0 | (1 << 28)),
+	BIT_UI_USES_DOUBLE_HEIGHT       = (SETTINGS_BITS_BANK_0 | (1 << 28)), // S6 1.5.2: no effect, no letter is enlarged
 
 	// Last usable bit is 29
 	//BIT_xxxxxxx_xxxxxxxxxxxx      = (SETTINGS_BITS_BANK_1 | (1 << 0)),
@@ -233,7 +235,7 @@ typedef struct
 	uint8_t				timezone;// Lower 7 bits are the timezone. 64 = UTC, values < 64 are negative TZ values.  Bit 8 is a flag which indicates TZ/UTC. 0 = UTC
 	// -----------------------------------------------
 	uint8_t				beepOptions; // 2 pairs of bits + 1 (TX and RX beeps)
-	uint16_t			vfoSweepSettings; // 3bits: channel step | 5 bits: RSSI noise floor | 7bits: gain
+	uint16_t			vfoSweepSettings; // not used since S6 1.5.2 (the VFO sweep is gone); its place stays
 	uint32_t			overrideTG;
 	uint32_t			vfoScanLow[2]; // low frequency for VFO Scanning
 	uint32_t			vfoScanHigh[2]; // High frequency for VFO Scanning
@@ -247,7 +249,7 @@ typedef struct
 	// saved settings. It is only read and written under LOG_GPS_DATA.
 	uint32_t			gpsLogMemOffset; // Current offset from the NMEA logging flash memory address start.
 #endif
-	int16_t				currentIndexInTRxGroupList[3]; // Current Channel, VFO A and VFO B
+	int16_t				currentIndexInTRxGroupList[3]; // Channel (not used from S6 1.5.2), VFO A and VFO B
 	int16_t				currentZone;
 	uint16_t			userPower;
 	uint16_t			tsManualOverride;
@@ -291,7 +293,7 @@ typedef struct
 	int8_t				temperatureCalibration;// Units of 0.5 deg C
 	uint8_t				batteryCalibration; // Units of 0.01V (NOTE: only the 4 lower bits are used)
 	uint8_t				squelchDefaults[RADIO_BANDS_TOTAL_NUM_SQUELCH]; // VHF, 200 and UHF
-	uint8_t				ecoLevel;// Power saving / economy level
+	uint8_t				ecoLevel;// Batt Saver: 0 = Off, 1 = On (S6 1.5.2, functions/s6_batt_saver.h)
 	uint8_t				apo; // unit: 30 minutes (max 24 => 12 hours)
 	uint8_t				keypadTimerLong;
 	uint8_t				keypadTimerRepeat;
@@ -461,11 +463,10 @@ bool settingsIsOptionBitSet(bitfieldOptions_t bit);
 
 void settingsSetDirty(void);
 void settingsSetVFODirty(void);
-void settingsSaveIfNeeded(bool immediately);
+void settingsSaveIfNeeded(void); // S6 1.5.1: every pass of the main loop
 bool settingsSaveSettings(bool includeVFOs);
-bool settingsLoadSettings(bool reset);
+bool settingsLoadSettings(void);
 bool settingsRestoreDefaultSettings(void);
-void settingsEraseCustomContent(void);
 //void settingsInitVFOChannel(int vfoNumber);
 int settingsGetScanStepTimeMilliseconds(void);
 

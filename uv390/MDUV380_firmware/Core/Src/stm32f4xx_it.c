@@ -28,6 +28,8 @@
 #include "functions/settings.h"
 #include "hardware/HR-C6000.h"
 #include "functions/trx.h"
+#include "functions/s6_spdr_tx.h"
+#include "hardware/radioHardwareInterface.h"
 #include "interfaces/gps.h"
 #if defined(SPDR_C2_TIMING)
 #include "dmr_codec/spdr_c2_timing.h"
@@ -403,6 +405,14 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 void HAL_IncTick(void)
 {
 	uwTick += uwTickFreq;
+#if defined(S6_SPDR_SENDER)
+	// S6 1.5.2 (SPDR at 3200): no pause between the slots, so nothing else switches the amplifier off if the DMR chip goes silent
+	if (s6BothTickMustStop(uwTick))
+	{
+		radioFastTx(false);
+	}
+	HRC6000SpdrBothTick(uwTick); // its sync words
+#endif
 
 	PIT2SecondsCounter++;
 	if (PIT2SecondsCounter == 1000)

@@ -61,6 +61,7 @@
 /* Unconditional: the header compiles to nothing without ENABLE_SPECTRUM apart from the
  * no-op SCANPROF_* macros, which the main loop uses whether or not the flag is set. */
 #include "functions/spectrum.h"   /* spectrumTick(), SCANPROF_* profiler macros */
+#include "functions/s6_talker_beep.h"
 #include "functions/s6_spdr_rng.h"
 #include "functions/s6_wmm_store.h" // S6 1.3.56: the magnetic model
 
@@ -145,9 +146,11 @@ static void keyBeepHandler(uiEvent_t *ev, bool ptttoggleddown)
 {
 	if (settingsIsOptionBitSet(BIT_KEY_BEEP_OFF))
 	{
+		keyBeepSilentRelease = false;
+		nextKeyBeepMelody = (int16_t *)MELODY_KEY_BEEP;
 		return; // Phantom: key beep disabled
 	}
-	bool isScanning = (uiVFOModeIsScanning() || uiChannelModeIsScanning()) && !uiVFOModeSweepScanning(false);
+	bool isScanning = (uiVFOModeIsScanning() || uiChannelModeIsScanning());
 
 	// Do not send any beep while scanning, otherwise enabling the AMP will be handled as a valid signal detection.
 	// S6 1.3.26: after a press which did nothing (its error beep is playing), no other beep until the key is released
@@ -213,13 +216,211 @@ static bool rxBeepsMustPlayMelody(uint8_t rxBitOption)
 			((uiDataGlobal.Scan.active == false) || (uiDataGlobal.Scan.active && (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED))));
 }
 
+// S6 1.5.1: the End-of-TX tone and the timeout tone sound when the receiver is on again: a receive beep waits for their end
+static bool rxBeepsMustWait(void)
+{
+	return ((melody_play == (volatile int16_t *)MELODY_DMR_TX_STOP_BEEP) || (melody_play == (volatile int16_t *)MELODY_TX_TIMEOUT_BEEP));
+}
+
 static void rxBeepsCarrierEndCallback(void)
 {
+	if (rxBeepsMustWait())
+	{
+		(void)addTimerCallback(rxBeepsCarrierEndCallback, 100, MENU_ANY, false);
+		return;
+	}
 	soundSetMelody(MELODY_RX_BEEP_END_BEEP);
 }
 
+// S6 1.5.1: the lock screen never covers the TX screen, which handles PTT being let go
+static void lockScreenShow(void)
+{
+	int menu = menuSystemGetCurrentMenuNumber();
+
+	if ((menu != UI_LOCK_SCREEN) && (menu != UI_TX_SCREEN))
+	{
+		menuSystemPushNewMenu(UI_LOCK_SCREEN);
+	}
+}
+
+// S6 1.5.1: a PTT press that the main loop refuses, or that only stopped a scan, is used up: held on, it sends nothing when
+// another button changes; and PTT Latch does not keep it
+static void pttPressDone(bool refused)
+{
+	s6PttSpend(&s6PttRekey);
+	PTTToggledDown = false;
+	if (refused)
+	{
+		s6PttDenyRefused(&s6PttDeny, ticksGetMillis());
+	}
+}
+
+// S6 1.5.2 (spec 4.5): where PTT is silent on purpose: the brand screen, the PIN screen (a box over it) and power-off
+static bool pttIsSilentHere(void)
+{
+	return ((menuSystemGetRootMenuNumber() == UI_SPLASH_SCREEN) || (menuSystemGetCurrentMenuNumber() == UI_SPLASH_SCREEN) ||
+			(menuSystemGetCurrentMenuNumber() == UI_POWER_OFF));
+}
+
+// S6 1.5.2 (spec 4.3): the keys with a short function and no long one. The digits, * and # alone, Up and Down have their own
+static bool heldKeyActsAsShort(const keyboardCode_t *keys, uint32_t buttons)
+{
+	int menu = menuSystemGetCurrentMenuNumber();
+	bool sk1 = ((buttons & BUTTON_SK1) != 0);
+	bool sk2 = ((buttons & BUTTON_SK2) != 0);
+
+	if ((keys->event != (KEY_MOD_LONG | KEY_MOD_DOWN)) || (menu == UI_TX_SCREEN) || (menu == UI_LOCK_SCREEN) || (menu == UI_SPLASH_SCREEN))
+	{
+		return false;
+	}
+
+	switch (keys->key)
+	{
+		case KEY_GREEN:
+			return true;
+		case KEY_RED: // held: closes the menu; with Side Button 1 back to Day
+			return ((menu == UI_MESSAGE_BOX) || (((menu == UI_CHANNEL_MODE) || (menu == UI_VFO_MODE)) && (sk1 == false)));
+		case KEY_STAR:
+		case KEY_HASH:
+			return ((menu == UI_VFO_MODE) && sk2 && (sk1 == false)); // Analog / Digital, the quick list
+		default: // Side Button 2 + digit held clears the Quick Key
+			return false;
+	}
+}
+
+// S6 1.5.2 (spec 4.3): this event belongs to a press that runs Backlight, or that may still become one. Such a press lights
+// the screen in no other way
+static bool lightPressIsOfBacklightButton(const keyboardCode_t *keys, int key_event, uint32_t buttons, int button_event)
+{
+	static bool last = false;
+
+	if (menuSystemGetCurrentMenuNumber() == UI_POWER_OFF)
+	{
+		last = false;
+	}
+	else if ((key_event == EVENT_KEY_CHANGE) && (keys->key != 0))
+	{
+		if (((keys->key == KEY_STAR) || (keys->key == KEY_HASH)) && ((buttons & (BUTTON_SK1 | BUTTON_SK2)) == 0))
+		{
+			bool isLong = (tytButtonsGet((keys->key == KEY_STAR) ? TYT_BTN_STAR_LONG : TYT_BTN_HASH_LONG) == TYT_FN_BACKLIGHT);
+
+			last = (isLong && ((keys->event & (KEY_MOD_UP | KEY_MOD_LONG)) != KEY_MOD_UP)); // let go early: another function
+		}
+		else
+		{
+			last = false;
+		}
+	}
+	else if (button_event == EVENT_BUTTON_CHANGE)
+	{
+		if (((buttons & (BUTTON_SK1 | BUTTON_SK2)) == (BUTTON_SK1 | BUTTON_SK2)) ||
+				((buttons & BUTTON_PTT) && ((buttons & (BUTTON_SK1 | BUTTON_SK2 | BUTTON_SK1_SHORT_UP | BUTTON_SK2_SHORT_UP)) == 0))) // PTT itself
+		{
+			last = false;
+		}
+		else if ((buttons & (BUTTON_SK1_SHORT_UP | BUTTON_SK2_SHORT_UP)) != 0)
+		{
+			last = (tytButtonsGet((buttons & BUTTON_SK1_SHORT_UP) ? TYT_BTN_SB1_SHORT : TYT_BTN_SB2_SHORT) == TYT_FN_BACKLIGHT);
+		}
+		else if ((buttons & (BUTTON_SK1 | BUTTON_SK2)) != 0)
+		{
+			bool isLong = (tytButtonsGet((buttons & BUTTON_SK1) ? TYT_BTN_SB1_LONG : TYT_BTN_SB2_LONG) == TYT_FN_BACKLIGHT);
+			bool isShort = (tytButtonsGet((buttons & BUTTON_SK1) ? TYT_BTN_SB1_SHORT : TYT_BTN_SB2_SHORT) == TYT_FN_BACKLIGHT);
+			bool held = ((buttons & (BUTTON_SK1_LONG_DOWN | BUTTON_SK2_LONG_DOWN | BUTTON_SK1_EXTRA_LONG_DOWN | BUTTON_SK2_EXTRA_LONG_DOWN)) != 0);
+
+			last = (isLong || (isShort && (held == false)));
+		}
+		// else: let go after a long press: as that press was
+	}
+
+	return last;
+}
+
+// S6 1.5.2 (spec 4.3): this event is the press that runs Backlight: on every screen, with the
+// keypad locked and while sending. Called once a loop. A side button counts when it is pressed alone; with a knob function on
+// it, its Long Press runs at the release (as tytButtonsHandleSideButtons())
+static bool backlightButtonActs(const keyboardCode_t *keys, int key_event, uint32_t buttons)
+{
+	static bool wasDown[2] = { false, false };
+	static bool used[2] = { false, false };
+	static bool longSeen[2] = { false, false };
+	static bool pttWasDown = false;
+	bool pttPressed = (((buttons & BUTTON_PTT) != 0) && (pttWasDown == false));
+	bool both = ((buttons & (BUTTON_SK1 | BUTTON_SK2)) == (BUTTON_SK1 | BUTTON_SK2));
+	bool acts = false;
+
+	pttWasDown = ((buttons & BUTTON_PTT) != 0);
+
+	for (int b = 0; b < 2; b++)
+	{
+		bool down = ((buttons & ((b == 0) ? BUTTON_SK1 : BUTTON_SK2)) != 0);
+		bool isShort = (tytButtonsGet((b == 0) ? TYT_BTN_SB1_SHORT : TYT_BTN_SB2_SHORT) == TYT_FN_BACKLIGHT);
+		bool isLong = (tytButtonsGet((b == 0) ? TYT_BTN_SB1_LONG : TYT_BTN_SB2_LONG) == TYT_FN_BACKLIGHT);
+		bool hasKnob = (tytButtonsGet((b == 0) ? TYT_BTN_SB1_KNOB : TYT_BTN_SB2_KNOB) != TYT_KNOB_UNASSIGNED);
+
+		if (down && (wasDown[b] == false))
+		{
+			used[b] = false;
+			longSeen[b] = false;
+		}
+
+		if (down && ((keys->key != 0) || both || (pttPressed && wasDown[b])))
+		{
+			used[b] = true;
+		}
+
+		if ((buttons & ((b == 0) ? BUTTON_SK1_SHORT_UP : BUTTON_SK2_SHORT_UP)) != 0)
+		{
+			acts = (acts || (isShort && (used[b] == false) && (longSeen[b] == false)));
+			used[b] = true;
+		}
+		else if (down && (longSeen[b] == false) && ((buttons & ((b == 0) ? BUTTON_SK1_LONG_DOWN : BUTTON_SK2_LONG_DOWN)) != 0))
+		{
+			longSeen[b] = true;
+			acts = (acts || (isLong && (hasKnob == false) && (used[b] == false)));
+		}
+		else if ((down == false) && wasDown[b])
+		{
+			acts = (acts || (isLong && hasKnob && longSeen[b] && (used[b] == false)));
+		}
+
+		wasDown[b] = down;
+	}
+
+	if ((key_event == EVENT_KEY_CHANGE) && (keys->event == (KEY_MOD_LONG | KEY_MOD_DOWN)) && ((keys->key == KEY_STAR) || (keys->key == KEY_HASH)) &&
+			((buttons & (BUTTON_SK1 | BUTTON_SK2)) == 0) && (tytButtonsGet((keys->key == KEY_STAR) ? TYT_BTN_STAR_LONG : TYT_BTN_HASH_LONG) == TYT_FN_BACKLIGHT))
+	{
+		acts = true;
+	}
+
+	return (acts && (menuSystemGetCurrentMenuNumber() != UI_POWER_OFF));
+}
+
+// While FM is sent Side Button 2 is the 1750 Hz tone, not Backlight
+static uint32_t buttonsForBacklight(uint32_t buttons)
+{
+	return ((trxTransmissionEnabled && (trxGetMode() == RADIO_MODE_ANALOG)) ? (buttons & ~(BUTTON_SK2 | BUTTON_SK2_SHORT_UP | BUTTON_SK2_LONG_DOWN | BUTTON_SK2_EXTRA_LONG_DOWN)) : buttons);
+}
+
+static bool txInhibitShown = false; // "TX Inhibit" is up for the PTT press still held
+
 static bool rxBeepsHandler(void)
 {
+	static bool talkerBegan = false;
+	s6TalkerBeep_t talker = S6_TALKER_NONE;
+
+	if (rxBeepsMustWait())
+	{
+		return false;
+	}
+
+	if ((uiDataGlobal.rxBeepState & RX_BEEP_CARRIER_HAS_STARTED_EXEC) == 0) // the carrier's beep comes first
+	{
+		talker = s6TalkerBeepNow(&talkerBegan, ((uiDataGlobal.rxBeepState & RX_BEEP_TALKER_HAS_STARTED_EXEC) != 0),
+				((uiDataGlobal.rxBeepState & RX_BEEP_TALKER_HAS_ENDED_EXEC) != 0), ((uiDataGlobal.rxBeepState & RX_BEEP_CARRIER_HAS_ENDED) != 0),
+				((trxGetMode() != RADIO_MODE_DIGITAL) || HRC6000CallIsHeard()));
+	}
+
 	if (uiDataGlobal.rxBeepState & RX_BEEP_CARRIER_HAS_STARTED_EXEC)
 	{
 		// Don't clear the RF start beep when scanning, it has to be played, so wait the scan has paused.
@@ -242,7 +443,15 @@ static bool rxBeepsHandler(void)
 			return true;
 		}
 	}
-	else if (uiDataGlobal.rxBeepState & RX_BEEP_TALKER_HAS_STARTED_EXEC)
+	else if (talker == S6_TALKER_WAIT)
+	{
+		// S6 1.5.1: a call that is not heard (yet): no beep. An end from the talker before is over.
+		if ((uiDataGlobal.rxBeepState & (RX_BEEP_TALKER_HAS_ENDED | RX_BEEP_TALKER_HAS_ENDED_EXEC)) == RX_BEEP_TALKER_HAS_ENDED)
+		{
+			uiDataGlobal.rxBeepState &= ~RX_BEEP_TALKER_HAS_ENDED;
+		}
+	}
+	else if (talker == S6_TALKER_BEGIN)
 	{
 		uiDataGlobal.rxBeepState &= ~(RX_BEEP_TALKER_HAS_STARTED_EXEC | RX_BEEP_TALKER_HAS_ENDED | RX_BEEP_TALKER_HAS_ENDED_EXEC);
 
@@ -253,7 +462,7 @@ static bool rxBeepsHandler(void)
 			return true;
 		}
 	}
-	else if (uiDataGlobal.rxBeepState & RX_BEEP_TALKER_HAS_ENDED_EXEC)
+	else if ((talker == S6_TALKER_END) || (talker == S6_TALKER_DROP))
 	{
 		// FM: Replace Carrier beeps with Talker beeps if Caller beep option is selected.
 		if ((trxGetMode() == RADIO_MODE_ANALOG) && ((nonVolatileSettings.beepOptions & BEEP_RX_CARRIER) == 0) && (nonVolatileSettings.beepOptions & BEEP_RX_TALKER))
@@ -265,7 +474,7 @@ static bool rxBeepsHandler(void)
 			uiDataGlobal.rxBeepState &= ~(RX_BEEP_TALKER_HAS_ENDED_EXEC | RX_BEEP_TALKER_HAS_STARTED | RX_BEEP_TALKER_HAS_STARTED_EXEC | RX_BEEP_TALKER_IDENTIFIED);
 		}
 
-		if (rxBeepsMustPlayMelody(BEEP_RX_TALKER))
+		if ((talker == S6_TALKER_END) && rxBeepsMustPlayMelody(BEEP_RX_TALKER))
 		{
 			soundSetMelody(MELODY_RX_BEEP_CALLER_END_BEEP);
 
@@ -310,12 +519,13 @@ static void updateVolumeGain(int menuScreen)
 	HRC6000SetDmrRxGain(lastVolume);
 
 #if defined(HAS_SOFT_VOLUME)
+	displayLightTrigger(false); // S6 1.5.2 (spec 2.9): the volume knob lights the screen, with or without the bar
+
 	if ((settingsIsOptionBitSet(BIT_VISUAL_VOLUME_HIDDEN) == false) &&
 			(menuScreen != UI_SPLASH_SCREEN) && (menuScreen != UI_MESSAGE_BOX) && (menuScreen != UI_POWER_OFF))
 	{
 		lastDisplayedVolume = lastVolume;
 
-		displayLightTrigger(true);
 		uiNotificationShow(NOTIFICATION_TYPE_VOLUME, NOTIFICATION_ID_VOLUME, 1000, NULL, true);
 	}
 #endif
@@ -336,11 +546,10 @@ void applicationMainTask(void)
 	int keyFunction;
 	bool wasRestoringDefaultsettings = false;
 	bool hasSignal = false;
+	bool pttNewPress = false;
 	uiEvent_t ev = { .buttons = 0, .keys = NO_KEYCODE, .rotary = 0, .function = 0, .events = NO_EVENT, .hasEvent = false, .time = ticksGetMillis() };
 	ticksTimer_t volumeControlTimer = { 0, 0 };
-	ticksTimer_t updateClockTimer = { 0, 0 };
-	bool safeBootMode = false;
-	bool forceSafeBootMode = false;
+	bool powerOnToneSounded = false; // S6 1.5.2
 
 	HAL_GPIO_WritePin(PWR_SW_GPIO_Port, PWR_SW_Pin, GPIO_PIN_SET);// keep the power on
 	//batteryRAM_Init(); // Unused, save power
@@ -387,8 +596,6 @@ void applicationMainTask(void)
 	spiFlashInitHasFailed = !SPI_Flash_init();
 	if (spiFlashInitHasFailed)
 	{
-		safeBootBranching:
-
 		if (spiFlashInitHasFailed)
 		{
 			nonVolatileSettings.batteryCalibration = (0x05) + (0x07 << 4); // needed to get a correct default voltage reading
@@ -408,10 +615,10 @@ void applicationMainTask(void)
 		menuDataGlobal.controlData.stack[0] = MENU_EMPTY;
 		menuDataGlobal.currentItemIndex = 0;
 
-		snprintf(globalFailureMessage, SCREEN_LINE_BUFFER_SIZE, "%s", (safeBootMode ? "SAFE BOOT" : "FLASH MEM ERROR"));
+		snprintf(globalFailureMessage, SCREEN_LINE_BUFFER_SIZE, "%s", "FLASH MEM ERROR");
 		showErrorMessage(globalFailureMessage);
 
-		die(true, false, false, safeBootMode);
+		die(true, false, false, false);
 	}
 
 
@@ -428,15 +635,9 @@ void applicationMainTask(void)
 	buttonsInit();
 	keyboardInit();
 
-	// Operator asked for settings reset.
-	// With the modified frontpanel button Col/Row, it's not
-	// possible to use anything else than P3 if the transceiver was
-	// powered off using the power button.
-
-
 	buttonsCheckButtonsEvent(&buttons, &button_event, false);
 
-	wasRestoringDefaultsettings = settingsLoadSettings(((buttons & BUTTON_SK2) != 0));
+	wasRestoringDefaultsettings = settingsLoadSettings(); // S6 1.5.2 (spec 4.6): no key at switch-on resets or erases anything
 
 	displayInit(settingsIsOptionBitSet(BIT_INVERSE_VIDEO), true);
 	gpioInitDisplay();
@@ -472,47 +673,12 @@ void applicationMainTask(void)
 
 	soundInitBeepTask();
 
-	// Clear boot melody and image
-#if defined(PLATFORM_MD9600)
-	if ((buttonsFrontPanelRead() & (FRONT_KEY_P3 | FRONT_KEY_DOWN)) == (FRONT_KEY_P3 | FRONT_KEY_DOWN))
-#else
-	if ((buttons & BUTTON_SK2) && (keyboardRead() == KEY_FRONT_DOWN))
-#endif
-	{
-		settingsEraseCustomContent();
-#if !defined(PLATFORM_MD9600)
-		themeInit(true);
-#endif
-	}
-
-	// Safe boot mode
-#if defined(PLATFORM_MD9600)
-	if (forceSafeBootMode || (((buttonsFrontPanelRead() & FRONT_KEY_P3) == FRONT_KEY_P3) && (micButtonsRead() == KEY_0)))
-#else
-	if (forceSafeBootMode || ((buttons & BUTTON_SK1) && (keyboardRead() == KEY_0)))
-#endif
-	{
-#if !defined(PLATFORM_MD9600)
-		themeInit(false);
-#endif
-		safeBootMode = true;
-
-		goto safeBootBranching;
-	}
-
 	lastHeardInitList();
 	codeplugInitCaches();
 	dmrIDCacheInit();
 
 	// Need to take care if the user has already been fully notified about the settings update
 	wasRestoringDefaultsettings = settingsIsOptionBitSet(BIT_SETTINGS_UPDATED);
-
-#if !defined(PLATFORM_MD9600)
-	if (settingsIsOptionBitSet(BIT_SAFE_POWER_ON) && ((buttons & BUTTON_SK1) != BUTTON_SK1))
-	{
-		powerOffFinalStage(false, true);
-	}
-#endif
 
 	menuSystemInit(getRtcTime_custom());
 
@@ -541,12 +707,7 @@ void applicationMainTask(void)
 	ticksTimerStart(&apoTimer, ((nonVolatileSettings.apo * 30) * 60000U));
 	ticksTimerStart(&autolockTimer, (nonVolatileSettings.autolockTimer * 30000U));
 
-	if ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_MANUAL) ||
-			(nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS) ||
-			(nonVolatileSettings.backlightMode == BACKLIGHT_MODE_SQUELCH))
-	{
-		displayEnableBacklight(true, -1);
-	}
+	displayLightTrigger(true); // Auto and Buttons: lit at switch-on, for the Light Time
 
 	dmrAesLoadKeys();   // eager thread-context key load at boot: the HR-C6000 RX/TX ISRs must
 	                    // never trigger the (blocking, mutex-less) SPI-flash key load themselves.
@@ -600,19 +761,29 @@ void applicationMainTask(void)
 #endif
 
 		{
+			static bool pttWasDown = false;
 			bool pttDown = ((buttons & BUTTON_PTT) != 0);
+
+			pttNewPress = (pttDown && (pttWasDown == false));
+			pttWasDown = pttDown;
 
 			// S6 1.3.21: PTT pressed again while a DMR transmission was ending, and still held now that it has ended:
 			// a new press (it goes through every check below)
-			if (s6PttRekeyTake(&s6PttRekey, pttDown) && (button_event == EVENT_BUTTON_NONE))
+			// S6 1.5.1: with PTT Latch a short press made meanwhile counts too (the latch holds it)
+			if (s6PttRekeyTake(&s6PttRekey, (pttDown || PTTToggledDown)))
 			{
 				button_event = EVENT_BUTTON_CHANGE;
+				if (pttDown)
+				{
+					PTTToggledDown = false; // the latch code below takes this press as a new one
+					pttNewPress = true;
+				}
 			}
 
 			// S6 1.3.21: a refused PTT: the channel busy tone while PTT is held (after a voice prompt or a melody under way)
 			if ((melody_play == NULL) || s6PttDenyIsSounding(&s6PttDeny))
 			{
-				switch (s6PttDenyTick(&s6PttDeny, ticksGetMillis(), pttDown))
+				switch (s6PttDenyTick(&s6PttDeny, ticksGetMillis(), pttDown, (melody_play == NULL)))
 				{
 					case S6_PTT_TONE_START:
 						soundSetMelody(MELODY_TX_DENY_HOLD);
@@ -627,6 +798,21 @@ void applicationMainTask(void)
 						break;
 				}
 			}
+
+			// S6 1.5.1: PTT still held after its transmission or refusal is over (a TOT): nothing is sent again until it is
+			// let go, whatever other button changes meanwhile
+			if (s6PttSpentTick(&s6PttRekey, pttDown))
+			{
+				buttons &= ~BUTTON_PTT; // the event stays: it is another button's (Monitor ends when its button is let go)
+				if (txInhibitShown)
+				{
+					(void)txInhibitCheckAndWarn(true);
+				}
+			}
+			else
+			{
+				txInhibitShown = false;
+			}
 		}
 
 		// Clear PTT button event when TX Inhibit is turned on.
@@ -639,69 +825,16 @@ void applicationMainTask(void)
 
 			buttons &= ~BUTTON_PTT;
 
-			(void) txInhibitCheckAndWarn();
-			s6PttDenyRefused(&s6PttDeny, ticksGetMillis()); // S6 1.3.21
+			// S6 1.5.2 (spec 4.5): silent, and without the text, on the brand, PIN and power-off screens
+			bool refused = (pttIsSilentHere() == false);
+
+			if (refused)
+			{
+				(void)txInhibitCheckAndWarn(false);
+				txInhibitShown = true;
+			}
+			pttPressDone(refused); // S6 1.3.21
 		}
-
-		// hack to allow SK1 + Up / Down to be Left / Right
-#if ! (defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)) // top side button IS orange
-		if (buttons & BUTTON_SK1)
-		{
-			bool clearSK1 = false;
-/*
-			if (keys.key == KEY_UP)
-			{
-				keys.key = KEY_LEFT;
-				clearSK1 = true;
-			}
-			else if (keys.key == KEY_DOWN)
-			{
-				keys.key = KEY_RIGHT;
-				clearSK1 = true;
-			}
-*/
-			if ((keys.key == KEY_GREEN)
-			)
-			{
-				// Translate keyboard SK1+GREEN to ORANGE button events
-
-				buttons |= BUTTON_ORANGE;
-				button_event = EVENT_BUTTON_CHANGE;
-				clearSK1 = true;
-
-				if ((keys.event & (KEY_MOD_PRESS | KEY_MOD_LONG)) == (KEY_MOD_PRESS | KEY_MOD_LONG))
-				{
-					buttons |= BUTTON_ORANGE_EXTRA_LONG_DOWN;
-				}
-				else if ((keys.event & (KEY_MOD_DOWN | KEY_MOD_LONG)) == (KEY_MOD_DOWN | KEY_MOD_LONG))
-				{
-					buttons |= BUTTON_ORANGE_LONG_DOWN;
-				}
-				else if ((keys.event & (KEY_MOD_UP | KEY_MOD_LONG)) == KEY_MOD_UP)
-				{
-					buttons |= BUTTON_ORANGE_SHORT_UP;
-				}
-				else if (keys.event & KEY_MOD_UP)
-				{
-					buttons = EVENT_BUTTON_NONE;
-				}
-
-				keys.event = EVENT_KEY_NONE;
-				keys.key = 0;
-			}
-
-			if (clearSK1)
-			{
-				// Clear all SK1 flags
-				buttons &= ~(BUTTON_SK1 | BUTTON_SK1_SHORT_UP | BUTTON_SK1_LONG_DOWN | BUTTON_SK1_EXTRA_LONG_DOWN);
-
-				if (buttons == BUTTON_NONE)
-				{
-					button_event = EVENT_BUTTON_NONE;
-				}
-			}
-		}
-#endif
 
 		if (((key_event != EVENT_KEY_NONE) && (keys.key != 0)) || (button_event != EVENT_BUTTON_NONE) || (rotary_event != EVENT_ROTARY_NONE))
 		{
@@ -734,7 +867,7 @@ void applicationMainTask(void)
 		{
 			button_event = EVENT_BUTTON_CHANGE;
 			buttons &= ~BUTTON_PTT;
-			s6PttDenyRefused(&s6PttDeny, ticksGetMillis()); // S6 1.3.21
+			pttPressDone(true); // S6 1.3.21
 		}
 
 		// S6 1.3.26: the antenna's down arrow follows the FM squelch: the top bar is drawn again when it opens or closes
@@ -760,29 +893,20 @@ void applicationMainTask(void)
 
 			if ((currentMenu == UI_CHANNEL_MODE) || (currentMenu == UI_VFO_MODE))
 			{
-				bool sweeping;
-
-				if ((sweeping = uiVFOModeSweepScanning(true)))
-				{
-					displayFillRect(0, 0, DISPLAY_SIZE_X, 9, true);
-				}
-				else
-				{
 #if defined(PLATFORM_RD5R)
-					displayFillRect(0, 0, DISPLAY_SIZE_X, 9, true);
+				displayFillRect(0, 0, DISPLAY_SIZE_X, 9, true);
 #else
-					displayFillRect(0, 0, DISPLAY_SIZE_X, 14, true); // 2 rows are two much (16 pixels), switched to FillRect.
+				displayFillRect(0, 0, DISPLAY_SIZE_X, 14, true); // 2 rows are two much (16 pixels), switched to FillRect.
 #endif
-				}
 
 				// S6 1.3.31: in channel mode, with the displayed channel's data (the scan's receiver may be elsewhere)
 				if (currentMenu == UI_CHANNEL_MODE)
 				{
-					uiChannelModeHeaderDraw(false, sweeping, ((buttons & BUTTON_SK1) == BUTTON_SK1));
+					uiChannelModeHeaderDraw(false, ((buttons & BUTTON_SK1) == BUTTON_SK1));
 				}
 				else
 				{
-					uiUtilityRenderHeader(sweeping, ((buttons & BUTTON_SK1) == BUTTON_SK1));
+					uiUtilityRenderHeader(((buttons & BUTTON_SK1) == BUTTON_SK1));
 				}
 
 				if (uiNotificationIsVisible())
@@ -798,9 +922,36 @@ void applicationMainTask(void)
 			headerRowIsDirty = false;
 		}
 
+		// S6 1.5.2: Backlight, before anything can take the press away: the lock, a menu, the TX screen, PTT Latch
+		bool lightPress = ((syntheticEvent == false) && lightPressIsOfBacklightButton(&keys, key_event, buttonsForBacklight(buttons), button_event));
+
+		displayLightPress(lightPress);
+		if (backlightButtonActs(&keys, key_event, buttonsForBacklight(buttons)))
+		{
+			displayLightToggle();
+			if ((key_event == EVENT_KEY_CHANGE) && (keys.key != 0)) // * or # held: used up, the screen sees nothing of it
+			{
+				if (((buttons & BUTTON_PTT) == 0) && (PTTToggledDown == false) && (uiVFOModeIsScanning() == false) && (uiChannelModeIsScanning() == false))
+				{
+					soundSetMelody(MELODY_KEY_LONG_BEEP);
+				}
+				key_event = EVENT_KEY_NONE;
+				keys.key = 0;
+				keys.event = 0;
+				keyboardReset();
+			}
+		}
+
 		if (keypadLocked || PTTLocked)
 		{
-			if (keypadLocked && ((buttons & BUTTON_PTT) == 0))
+			if (keypadLocked && lightPress && ((buttons & BUTTON_PTT) == 0)) // PTT stays with the PTT lock below
+			{
+				key_event = EVENT_KEY_NONE; // no lock message, and nothing else runs
+				keys.key = 0;
+				keys.event = 0;
+				button_event = EVENT_BUTTON_NONE;
+			}
+			else if (keypadLocked && ((buttons & BUTTON_PTT) == 0))
 			{
 				// TYT project: the press that has the Keypad Lock function unlocks
 				if ((syntheticEvent == false) &&
@@ -840,9 +991,9 @@ void applicationMainTask(void)
 
 					if (continueToFilterKeys)
 					{
-						if ((PTTToggledDown == false) && (menuSystemGetCurrentMenuNumber() != UI_LOCK_SCREEN))
+						if (PTTToggledDown == false)
 						{
-							menuSystemPushNewMenu(UI_LOCK_SCREEN);
+							lockScreenShow();
 						}
 
 						key_event = EVENT_KEY_NONE;
@@ -857,9 +1008,9 @@ void applicationMainTask(void)
 				// Lockout ORANGE AND BLUE (BLACK stay active regardless lock status, useful to trigger backlight)
 				if ((button_event == EVENT_BUTTON_CHANGE) && ((buttons & BUTTON_ORANGE) || (buttons & BUTTON_SK2)))
 				{
-					if ((PTTToggledDown == false) && (menuSystemGetCurrentMenuNumber() != UI_LOCK_SCREEN))
+					if (PTTToggledDown == false)
 					{
-						menuSystemPushNewMenu(UI_LOCK_SCREEN);
+						lockScreenShow();
 					}
 
 					button_event = EVENT_BUTTON_NONE;
@@ -878,12 +1029,9 @@ void applicationMainTask(void)
 					// hence it's probably a private call accept, so let the PTT button being handled later in the code
 					if (((menuSystemGetCurrentMenuNumber() == UI_MESSAGE_BOX) && (nonVolatileSettings.privateCalls == ALLOW_PRIVATE_CALLS_PTT)) == false)
 					{
-						soundSetMelody(MELODY_ERROR_BEEP);
+						pttPressDone(true); // S6 1.5.1: as every refused PTT
 
-						if (menuSystemGetCurrentMenuNumber() != UI_LOCK_SCREEN)
-						{
-							menuSystemPushNewMenu(UI_LOCK_SCREEN);
-						}
+						lockScreenShow();
 
 						button_event = EVENT_BUTTON_NONE;
 						// Clear PTT button
@@ -892,10 +1040,7 @@ void applicationMainTask(void)
 				}
 				else if ((buttons & BUTTON_SK2) && KEYCHECK_DOWN(keys, KEY_STAR))
 				{
-					if (menuSystemGetCurrentMenuNumber() != UI_LOCK_SCREEN)
-					{
-						menuSystemPushNewMenu(UI_LOCK_SCREEN);
-					}
+					lockScreenShow();
 				}
 			}
 		}
@@ -909,12 +1054,16 @@ void applicationMainTask(void)
 
 			// Longpress RED send back to root menu, it's only available from
 			// any menu but VFO, Channel, UI_MESSAGE_BOX and CPS
-			if (((currentMenu != UI_CHANNEL_MODE) && (currentMenu != UI_VFO_MODE) && (currentMenu != UI_CPS) && (currentMenu != UI_MESSAGE_BOX)) &&
+			if (((currentMenu != UI_CHANNEL_MODE) && (currentMenu != UI_VFO_MODE) && (currentMenu != UI_CPS) && (currentMenu != UI_MESSAGE_BOX) &&
+					(currentMenu != UI_TX_SCREEN)) && // S6 1.5.1: the TX screen stays while the radio sends (PTT Latch)
 					KEYCHECK_LONGDOWN(keys, KEY_RED) && (uiVFOModeIsScanning() == false) && (uiChannelModeIsScanning() == false))
 			{
 				uiDataGlobal.currentSelectedContactIndex = 0;
 				menuSystemPopAllAndDisplayRootMenu();
-				soundSetMelody(MELODY_KEY_BEEP);
+				if (settingsIsOptionBitSet(BIT_KEY_BEEP_OFF) == false)
+				{
+					soundSetMelody(MELODY_KEY_LONG_BEEP); // S6 1.5.2: the long press is reached
+				}
 
 				// If an option menu was currently running, ensure the
 				// settings copy is reset.
@@ -940,7 +1089,7 @@ void applicationMainTask(void)
 #if ! defined(PLATFORM_RD5R)
 						(buttons & BUTTON_ORANGE) ||
 #endif
-						((trxMode != RADIO_MODE_ANALOG) && (buttons & BUTTON_SK2)))) ||
+						((trxMode != RADIO_MODE_ANALOG) && (buttons & BUTTON_SK2) && (lightPress == false)))) ||
 						((keys.key != 0) && (keys.event & KEY_MOD_UP) &&
 								(((trxMode == RADIO_MODE_DIGITAL) && menuTxScreenDisplaysLastHeard() && ((keys.key == KEY_UP) || (keys.key == KEY_DOWN))) == false))))
 		{
@@ -949,6 +1098,13 @@ void applicationMainTask(void)
 			buttons = BUTTON_NONE;
 			key_event = EVENT_KEY_NONE;
 			keys.key = 0;
+		}
+
+		// S6 1.5.2 (spec 4.3): a key held that has no long function does its short function, when it is held
+		if ((key_event == EVENT_KEY_CHANGE) && (syntheticEvent == false) && heldKeyActsAsShort(&keys, buttons))
+		{
+			keys.event = KEY_MOD_UP;
+			keyboardReset(); // its release does nothing more
 		}
 
 		// PTT toggle action
@@ -961,7 +1117,8 @@ void applicationMainTask(void)
 					if (PTTToggledDown == false)
 					{
 						// PTT toggle works only if a TOT value is defined.
-						if (currentChannelData->tot != 0)
+						// S6 1.5.2: by the press itself, never by another button while PTT is still down (a refusal or a key has ended it)
+						if (pttNewPress && (currentChannelData->tot != 0))
 						{
 							PTTToggledDown = true;
 						}
@@ -1037,9 +1194,23 @@ void applicationMainTask(void)
 				menuPrivateCallClear();
 			}
 
-			if ((trxTransmissionEnabled == false) && (trxIsTransmitting == false) &&
-					(uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA) && (nonVolatileSettings.privateCalls > ALLOW_PRIVATE_CALLS_OFF))
+			// S6 1.5.1: a call that is not heard rings nowhere; an encrypted call that is joined late rings once it is heard
+			static bool callToSee = false;
+
+			if (uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA)
 			{
+				callToSee = true;
+			}
+			else if (slotState == DMR_STATE_IDLE)
+			{
+				callToSee = false;
+			}
+
+			if ((trxTransmissionEnabled == false) && (trxIsTransmitting == false) && callToSee && HRC6000CallIsHeard() &&
+					(menuSystemGetCurrentMenuNumber() != UI_TX_SCREEN) && // S6 1.5.1: never over the TX screen
+					(nonVolatileSettings.privateCalls > ALLOW_PRIVATE_CALLS_OFF))
+			{
+				callToSee = false;
 				if (HRC6000GetReceivedTgOrPcId() == (trxDMRID | (PC_CALL_FLAG << 24)))
 				{
 					int receivedSrcId = HRC6000GetReceivedSrcId();
@@ -1059,21 +1230,9 @@ void applicationMainTask(void)
 
 		if (button_event == EVENT_BUTTON_CHANGE)
 		{
-			// Toggle backlight
-			if (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_MANUAL)
+			if (syntheticEvent == false)
 			{
-				// SK1 alone; S6 1.3.19: not when its Short Press has a function
-				if ((buttons == BUTTON_SK1) && (tytButtonsGet(TYT_BTN_SB1_SHORT) == TYT_FN_UNASSIGNED))
-				{
-					displayEnableBacklight(! displayIsBacklightLit(), nonVolatileSettings.displayBacklightPercentageOff);
-				}
-			}
-			else
-			{
-				if (syntheticEvent == false)
-				{
-					displayLightTrigger(true);
-				}
+				displayLightTrigger(true);
 			}
 
 			if ((buttons & BUTTON_PTT) != 0)
@@ -1088,12 +1247,30 @@ void applicationMainTask(void)
 				{
 					bool wasScanning = false;
 
-					if (uiDataGlobal.Scan.active || uiDataGlobal.Scan.toneActive)
+					monitorModeEnd(); // S6 1.5.1: first, while the channel it began on is still the one loaded
+
+					// S6 1.5.1: PTT works with the keypad locked, while a scan runs too
+					if (currentMenu == UI_LOCK_SCREEN)
+					{
+						menuLockScreenPop();
+						currentMenu = menuSystemGetCurrentMenuNumber();
+					}
+
+					uiVFOModeApplySetup(); // S6 1.5.2: PTT in VFO Setup sends what the lines show
+
+					// S6 1.5.2: a digital channel with no Contact: the refused PTT's tone; a scan goes on. Not when this press answers a private call
+					bool answersCall = ((currentMenu == UI_MESSAGE_BOX) && (menuSystemGetPreviousMenuNumber() == UI_PRIVATE_CALL) &&
+							(nonVolatileSettings.privateCalls == ALLOW_PRIVATE_CALLS_PTT));
+					bool noContact = ((answersCall == false) && uiChannelModeNoContact());
+
+					// A press that answers a call accepts it below, which ends the scan on the caller's channel (VFO: frequency)
+					if ((noContact == false) && (answersCall == false) && (uiDataGlobal.Scan.active || uiDataGlobal.Scan.toneActive))
 					{
 						if (currentMenu == UI_VFO_MODE)
 						{
 							uiVFOModeStopScanning();
 							wasScanning = true;
+							pttPressDone(false); // the next press sends
 						}
 						else if ((currentMenu == UI_CHANNEL_MODE) && uiChannelModeScanPtt())
 						{
@@ -1103,34 +1280,32 @@ void applicationMainTask(void)
 						{
 							uiChannelModeStopScanning();
 							wasScanning = true;
-						}
-					}
-					else
-					{
-						if (currentMenu == UI_LOCK_SCREEN)
-						{
-							menuLockScreenPop();
+							pttPressDone(true); // a refused press has its tone
 						}
 					}
 
 					currentMenu = menuSystemGetCurrentMenuNumber();
 
-					if (wasScanning)
+					if (noContact)
+					{
+						pttPressDone(true);
+						headerRowIsDirty = true; // Monitor may have ended with this press: its icon goes
+					}
+					else if (wasScanning)
 					{
 						// Mode was blinking, hence it needs to be redrawn as it could be in its hidden phase.
 						if (currentMenu == UI_CHANNEL_MODE) // S6 1.3.31: the displayed channel's data
 						{
-							uiChannelModeHeaderDraw(true, false, ((buttons & BUTTON_SK1) == BUTTON_SK1));
+							uiChannelModeHeaderDraw(true, ((buttons & BUTTON_SK1) == BUTTON_SK1));
 						}
 						else
 						{
-							uiUtilityRedrawHeaderOnly(false, ((buttons & BUTTON_SK1) == BUTTON_SK1));
+							uiUtilityRedrawHeaderOnly(((buttons & BUTTON_SK1) == BUTTON_SK1));
 						}
 					}
 					else
 					{
-						if (((currentMenu == UI_MESSAGE_BOX) && (menuSystemGetPreviousMenuNumber() == UI_PRIVATE_CALL))
-								&& (nonVolatileSettings.privateCalls == ALLOW_PRIVATE_CALLS_PTT))
+						if (answersCall)
 						{
 							acceptPrivateCall(uiDataGlobal.receivedPcId, uiDataGlobal.receivedPcTS);
 							menuPrivateCallDismiss();
@@ -1148,20 +1323,26 @@ void applicationMainTask(void)
 									uiChannelModeScanTxStarted(); // S6 1.3.19: a paused scan waits 5 s after the transmission
 								}
 
+								s6PttKeyUpAsk(&s6PttRekey); // S6 1.5.1: the TX screen sends for this press only
 								menuSystemPushNewMenu(UI_TX_SCREEN);
 							}
 							else
 							{
-								s6PttDenyRefused(&s6PttDeny, ticksGetMillis()); // S6 1.3.21: no transmit frequency (was a NACK beep)
+								pttPressDone(true); // S6 1.3.21: no transmit frequency
 							}
 						}
 						else
 						{
 							button_event = EVENT_BUTTON_NONE;
 							buttons &= ~BUTTON_PTT;
-							s6PttDenyRefused(&s6PttDeny, ticksGetMillis()); // S6 1.3.21: a message box
+							pttPressDone(pttIsSilentHere() == false); // S6 1.3.21: a message box; the PIN screen is silent
 						}
 					}
+				}
+				else if (currentMenu != UI_TX_SCREEN)
+				{
+					// a press on the brand screen, at power-off or with the CPS is used up
+					pttPressDone(pttIsSilentHere() == false);
 				}
 			}
 		}
@@ -1209,7 +1390,7 @@ void applicationMainTask(void)
 						// (the numbers under UI_MESSAGE_BOX) open: a QuickKey set before 1.3.42 never opens a screen
 						if (qkIsValid && (menuFunction > 0) && (menuFunction < UI_MESSAGE_BOX) && (currentMenu != menuFunction))
 						{
-							if (menuSystemPushNewMenu(menuFunction))
+							if (((menuFunction != MENU_GPS) || GPS_IS_FITTED()) && menuSystemPushNewMenu(menuFunction))
 							{
 								// Store the beep build by the new menu status. It will be restored after
 								// the call of menuSystemCallCurrentMenuTick(), below
@@ -1247,12 +1428,24 @@ void applicationMainTask(void)
 					{
 						int contactIndex = QUICKKEY_CONTACTVALUE(keyFunction);
 
-						if ((contactIndex >= CODEPLUG_CONTACTS_MIN) && (contactIndex <= CODEPLUG_CONTACTS_MAX))
+						if (menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE)
+						{
+							// S6 1.5.2: a QuickKey chooses no group on a programmed channel: the error beep, nothing else
+							key_event = EVENT_KEY_NONE;
+							keys.key = 0;
+							keys.event = 0;
+							soundSetMelody(MELODY_ERROR_BEEP);
+						}
+						else if ((contactIndex >= CODEPLUG_CONTACTS_MIN) && (contactIndex <= CODEPLUG_CONTACTS_MAX))
 						{
 							if (codeplugContactGetDataForIndex(contactIndex, &currentContactData))
 							{
 								// Use quickkey contact as overrides (contact and its TS, if any)
 								menuPrivateCallClear();
+								if (vfoPrivateCallIsOn())
+								{
+									vfoPrivateCallEnd(); // S6 1.5.2
+								}
 								setOverrideTGorPC(currentContactData.tgNumber, (currentContactData.callType == CONTACT_CALLTYPE_PC));
 
 								trxTalkGroupOrPcId = currentContactData.tgNumber;
@@ -1266,7 +1459,7 @@ void applicationMainTask(void)
 								{
 									int ts = ((currentContactData.reserve1 & CODEPLUG_CONTACT_FLAG_TS_OVERRIDE_TIMESLOT_MASK) >> 1);
 									trxSetDMRTimeSlot(ts, true);
-									tsSetManualOverride(((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) ? CHANNEL_CHANNEL : (CHANNEL_VFO_A + nonVolatileSettings.currentVFONumber)), (ts + 1));
+									tsSetManualOverride((CHANNEL_VFO_A + nonVolatileSettings.currentVFONumber), (ts + 1));
 								}
 								ev.function = FUNC_REDRAW;
 								function_event = FUNCTION_EVENT;
@@ -1329,7 +1522,12 @@ void applicationMainTask(void)
 
 		{
 			SCANPROF_START(tMenuTick);
+			if ((ev.events & KEY_EVENT) && (ev.keys.event & KEY_MOD_PRESS) && ((ev.keys.event & KEY_MOD_LONG) == 0))
+			{
+				keyBeepSilentRelease = false; // S6 1.5.2: a new press has its own tone
+			}
 			menuSystemCallCurrentMenuTick(&ev);
+			menuMainScanPoll(); // S6 1.5.2: the menu's Scan line acts, whichever key left the menu (before the key's beep)
 			SCANPROF_END(SCANPROF_MENUTICK, tMenuTick);
 		}
 
@@ -1361,6 +1559,7 @@ void applicationMainTask(void)
 
 		batteryChecking(&ev);
 		s6LhRadioSpdrPoll(); // S6 1.3.66: an SPDR caller heard goes into Last Heard, with its position when one came
+		s6SpdrCardFollowsChannel(); // S6 1.5.1: the SPDR caller's card goes when the channel changes (after the line above)
 		s6LhRadioTick(); // S6 1.3.62: Last Heard saved at most once a minute, only while the radio is idle
 
 #if !defined(PLATFORM_GD77S)
@@ -1388,16 +1587,10 @@ void applicationMainTask(void)
 		}
 #endif
 
-		if (((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO)
-				|| (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS)
-				|| (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_SQUELCH)) && (menuDataGlobal.lightTimer > 0))
+		// Mode None: the light stays as the Backlight button left it
+		if ((nonVolatileSettings.backlightMode != BACKLIGHT_MODE_NONE) && (menuDataGlobal.lightTimer > 0))
 		{
-			// Countdown only in (AUTO), (BUTTONS) or (SQUELCH + no audio)
-			if ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO) || (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS) ||
-					((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_SQUELCH) && ((audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF) == 0)))
-			{
-				menuDataGlobal.lightTimer--;
-			}
+			menuDataGlobal.lightTimer--;
 
 			if (menuDataGlobal.lightTimer == 0)
 			{
@@ -1405,47 +1598,32 @@ void applicationMainTask(void)
 			}
 		}
 
+		menuTxScreenMicTick(); // S6 1.5.1: FM: the microphone is off before a tone set in this round starts
 		soundTickMelody();
 		gpsTick();
-		settingsSaveIfNeeded(false);
-
-		if (settingsIsOptionBitSet(BIT_DISPLAY_TIME_IN_HEADER))
-		{
-			if (ticksTimerHasExpired(&updateClockTimer))
-			{
-				headerRowIsDirty = true;
-				ticksTimerStart(&updateClockTimer, 500U);
-			}
-		}
+		settingsSaveIfNeeded(); // S6 1.5.1: a change is saved soon after it
 
 		if (((trxTransmissionEnabled || trxIsTransmitting) == false))
 		{
-#if ! defined(PLATFORM_GD77S)
-			// We got a position fix now, start daytime timer
-			// S6 1.3.42: the display options menu is gone (it was the one screen this waited for)
-			{
-				if (settingsIsOptionBitSet(BIT_AUTO_NIGHT) &&
-						(ticksTimerIsEnabled(&daytimeThemeTimer) == false) && settingsLocationIsValid())
-				{
-					daytimeThemeChangeUpdate(false);
-				}
-
-				if (ticksTimerIsEnabled(&daytimeThemeTimer) && ticksTimerHasExpired(&daytimeThemeTimer))
-				{
-					daytimeThemeTick();
-
-					ticksTimerStart(&daytimeThemeTimer, DAYTIME_THEME_TIMER_INTERVAL);
-				}
-			}
-#endif
-
 			rxPowerSavingTick(&ev, hasSignal);
 			// After rxPowerSavingTick(), so the owner sees this tick's Eco state.
 			ledsTick();
 		}
 
 		int8_t latestVolume = getVolumeControl();
-		if (latestVolume != lastVolume)
+		if (soundPowerOnToneIsOn()) // S6 1.5.2: its loudness is fixed; the knob counts again when it is over
+		{
+			powerOnToneSounded = true;
+		}
+		else if (powerOnToneSounded)
+		{
+			powerOnToneSounded = false;
+			volumeIsStillChanging = false;
+			lastVolume = latestVolume;
+			lastDisplayedVolume = latestVolume;
+			HRC6000SetDmrRxGain(latestVolume);
+		}
+		else if (latestVolume != lastVolume)
 		{
 			volumeIsStillChanging = true;
 

@@ -27,6 +27,7 @@
  */
 
 #include "functions/s6_talk_permit.h"
+#include "functions/s6_channel_group.h" // S6 1.5.2
 #include <math.h>
 #if defined(PLATFORM_GD77) || defined(PLATFORM_GD77S) || defined(PLATFORM_DM1801) || defined(PLATFORM_DM1801A) || defined(PLATFORM_RD5R)
 #include "hardware/EEPROM.h"
@@ -34,6 +35,7 @@
 #include "user_interface/uiGlobals.h"
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiUtilities.h"
+#include "functions/s6_ptt.h"
 #include "user_interface/uiLocalisation.h"
 #include "user_interface/uiTelemetry.h"
 #include "user_interface/uiHomeScreen.h"
@@ -1395,6 +1397,74 @@ bool contactIDLookup(uint32_t id, ContactCalltype_t calltype, char *buffer)
 	return false;
 }
 
+#if defined(S6_SPDR_SENDER)
+// S6 1.5.2 (spec 6): the caller's name in the private call box, in the Contact display order, the talker alias too
+void uiUtilityPrivateCallerName(uint32_t id, const char *talkerAlias, char *name, size_t nameSize)
+{
+	bool aliasFirst = ((nonVolatileSettings.contactDisplayPriority == CONTACT_DISPLAY_PRIO_TA_CC_DB) ||
+			(nonVolatileSettings.contactDisplayPriority == CONTACT_DISPLAY_PRIO_TA_DB_CC));
+	char found[MAX_DMR_ID_CONTACT_TEXT_LENGTH];
+	bool isContact;
+
+	if (aliasFirst && (talkerAlias[0] != 0))
+	{
+		snprintf(name, nameSize, "%s", talkerAlias);
+	}
+	else if (uiUtilitySpdrCallerName(id, found, &isContact))
+	{
+		snprintf(name, nameSize, "%s", found);
+	}
+	else if (talkerAlias[0] != 0)
+	{
+		snprintf(name, nameSize, "%s", talkerAlias);
+	}
+	else
+	{
+		snprintf(name, nameSize, "ID:%u", (unsigned int)(id & 0x00FFFFFFU));
+	}
+}
+
+// S6 1.5.2: the name of an SPDR caller, looked up as a DMR caller's (updateLHItem): the radio's contacts and the DMR ID
+// database, in the CPS's Contact display order (SPDR brings no talker alias). isContact: the name is a contact's, shown
+// whole. False: in neither, the ID is shown.
+bool uiUtilitySpdrCallerName(uint32_t id, char name[MAX_DMR_ID_CONTACT_TEXT_LENGTH], bool *isContact)
+{
+	bool databaseFirst = ((nonVolatileSettings.contactDisplayPriority == CONTACT_DISPLAY_PRIO_DB_CC_TA) ||
+			(nonVolatileSettings.contactDisplayPriority == CONTACT_DISPLAY_PRIO_TA_DB_CC));
+	dmrIdDataStruct_t rec;
+	bool found = false;
+
+	id &= 0x00FFFFFF;
+	*isContact = false;
+	for (int i = 0; (i < 2) && (found == false); i++)
+	{
+		s6SpdrWipe(name, MAX_DMR_ID_CONTACT_TEXT_LENGTH);
+		if (databaseFirst == (i == 0))
+		{
+			found = dmrIDLookup(id, &rec);
+			if (found)
+			{
+				rec.text[sizeof(rec.text) - 1U] = 0;
+				snprintf(name, MAX_DMR_ID_CONTACT_TEXT_LENGTH, "%s", rec.text);
+			}
+			s6SpdrWipe(&rec, sizeof(rec));
+		}
+		else
+		{
+			found = contactIDLookup(id, CONTACT_CALLTYPE_PC, name);
+			*isContact = (found && (name[0] != 0));
+		}
+		found = (found && (name[0] != 0));
+	}
+	if (found == false)
+	{
+		s6SpdrWipe(name, MAX_DMR_ID_CONTACT_TEXT_LENGTH);
+		*isContact = false;
+	}
+	return found;
+}
+#endif
+
 // S6 1.3.25: the classic drawing of the channel name, frequency, contact and caller lines is gone (uiHomeScreen.c draws them)
 
 // S6 1.3.42 (the key icon tells the user clearly when the transmission or the
@@ -1485,7 +1555,7 @@ void uiUtilitySpdrCallScreenCheck(void)
 		}
 		else
 		{
-			uiUtilityRedrawHeaderOnly(false, false); // the TX screen: the status bar only
+			uiUtilityRedrawHeaderOnly(false); // the TX screen: the status bar only
 		}
 	}
 #endif
@@ -1512,18 +1582,16 @@ void uiUtilityRenderQSODataAndUpdateScreen(void)
 }
 
 // S6 1.3.25: the main screen's status bar, wherever the header was drawn (the classic header is gone)
-void uiUtilityRenderHeader(bool isVFOSweepScanning, bool forceBatteryDisplay)
+void uiUtilityRenderHeader(bool forceBatteryDisplay)
 {
-	UNUSED_PARAMETER(isVFOSweepScanning);
 	UNUSED_PARAMETER(forceBatteryDisplay);
 	uiUtilityHomeScreenDrawStatusBar();
 }
 
-void uiUtilityRedrawHeaderOnly(bool isVFOSweepScanning, bool forceBatteryDisplay)
+void uiUtilityRedrawHeaderOnly(bool forceBatteryDisplay)
 {
 	// The status bar fills its own area: clearing the two first rows would erase the top of the channel name.
-	// S6 1.3.25: the sweep has it too (its graph starts under it); the classic header is gone.
-	UNUSED_PARAMETER(isVFOSweepScanning);
+	// S6 1.3.25: the classic header is gone.
 	UNUSED_PARAMETER(forceBatteryDisplay);
 	uiUtilityHomeScreenDrawStatusBar();
 	displayRenderRows(0, 2);
@@ -1667,9 +1735,7 @@ bool uiUtilityDrawTelemetryRx(int16_t y, int16_t historyY, int16_t historyHeight
 
 	bool isHomeScreen = uiUtilityHomeScreenIsActive(); // it has the room for everything, whatever is displayed
 
-	// On the classic screens, the double height font and the notifications are using the same area
-	if ((isHomeScreen || (settingsIsOptionBitSet(BIT_UI_USES_DOUBLE_HEIGHT) == false)) &&
-			(uiNotificationIsVisible() == false))
+	if (uiNotificationIsVisible() == false)
 	{
 		uiTelemetryData_t data;
 		uint32_t now = ticksGetMillis();
@@ -1721,8 +1787,8 @@ bool uiUtilityHomeScreenIsActive(void)
 	int currentMenu = menuSystemGetCurrentMenuNumber();
 
 	return (((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) && ((currentMenu == UI_CHANNEL_MODE) || (currentMenu == UI_TX_SCREEN))) ||
-			// S6 1.3.17: the VFO too, in every state but the sweep (its graph is under the status bar, no card)
-			((menuSystemGetRootMenuNumber() == UI_VFO_MODE) && ((currentMenu == UI_VFO_MODE) || (currentMenu == UI_TX_SCREEN)) && uiVFOModeHomeScreenAllowed()));
+			// S6 1.3.17: the VFO too, in every state
+			((menuSystemGetRootMenuNumber() == UI_VFO_MODE) && ((currentMenu == UI_VFO_MODE) || (currentMenu == UI_TX_SCREEN))));
 }
 
 #if defined(HAS_TELEMETRY)
@@ -1760,7 +1826,7 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	data->tgOverridden = (data->isDigital && (nonVolatileSettings.overrideTG != 0));
 	// S6 1.3.18: the zone scan's icon stays while it is stopped on a call (with the priority dot for P1)
 	// S6 1.3.19: the zone scan's icon stays while the scan is paused (a key, a menu), until the scan is turned off
-	data->isScanning = (uiChannelModeScanIsActive() || uiChannelModeScanIsOn() || (uiDataGlobal.Scan.active && (uiDataGlobal.Scan.state != SCAN_STATE_PAUSED)));
+	data->isScanning = (uiChannelModeScanIsActive() || uiChannelModeScanIsOn() || uiDataGlobal.Scan.active); // S6 1.5.2: the VFO scan's too, paused or not
 	data->scanPriorityDot = uiChannelModeScanPriorityDot();
 	// S6 1.3.29: "the top bar follows whatever channel is displayed": a signal on the channel the
 	// scan's receiver looks at is not shown on the channel the card shows
@@ -1795,10 +1861,13 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	// S6 1.3.34: the channel shown is SPDR (the badge and the card edge in violet); while the scan looks elsewhere too
 	data->isSpdr = (data->isDigital && (currentChannelData != NULL) && s6SpdrChannelIs(currentChannelData->NOT_IN_CODEPLUG_flag));
 #if defined(S6_SPDR_SENDER)
+	data->spdrBoth = (data->isSpdr && s6SpdrRateIsBoth(s6SpdrChannelRate(currentChannelData->_UNUSED_2)));
+	data->spdrCallBoth = s6SpdrRxIsBoth();
 	// S6 1.3.36 (no down arrow on the receiving radio): an SPDR call never reaches the DMR caller data
 	data->spdrReceiving = (data->isSpdr && (data->receiverElsewhere == false) && s6SpdrRxPlaying());
 #endif
 	data->keyIcon = uiUtilityKeyIconNow(); // S6 1.3.42
+	data->keyMissing = (data->isDigital && (dmrAesTxKeyMissing() != 0)); // S6 1.5.1: of the channel shown
 	data->rxFrequency = rxFreq;
 	data->txFrequency = txFreq;
 	data->batteryPercentage = (uint8_t)getBatteryPercentage();
@@ -1867,11 +1936,7 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	data->contactText = texts->contact;
 
 	// Status letters
-	if (uiDataGlobal.reverseRepeaterChannel)
-	{
-		*p++ = 'R';
-	}
-	if (uiDataGlobal.talkaround)
+	if (talkaround) // S6 1.5.2: of the channel shown
 	{
 		*p++ = 'T';
 	}
@@ -1886,19 +1951,6 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	}
 	*p = 0;
 	data->statusFlags = texts->flags;
-
-	// Clock, like in the classic header
-	data->hours = -1;
-	data->minutes = -1;
-	if (settingsIsOptionBitSet(BIT_DISPLAY_TIME_IN_HEADER))
-	{
-		time_t_custom t = uiDataGlobal.dateTimeSecs + ((nonVolatileSettings.timezone & 0x80) ? ((nonVolatileSettings.timezone & 0x7F) - 64) * (15 * 60) : 0);
-		struct tm timeAndDate;
-
-		gmtime_r_Custom(&t, &timeAndDate);
-		data->hours = (int8_t)timeAndDate.tm_hour;
-		data->minutes = (int8_t)timeAndDate.tm_min;
-	}
 
 	// Received DMR call: same rules as uiUtilityRenderQSOData()
 	if (showCall && data->isDigital && (HRC6000GetReceivedTgOrPcId() != 0) && (LinkHead != NULL) && (LinkHead->id != 0))
@@ -1948,30 +2000,38 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	double cardLat = 0.0, cardLon = 0.0;
 
 #if defined(S6_SPDR_SENDER)
-	// S6 1.3.39: an SPDR call being played shows its caller on the CALL card, from the decrypted LC, looked up in the
-	// radio's contacts only.
+	// S6 1.3.39: an SPDR call being played shows its caller on the CALL card, from the decrypted LC. S6 1.5.2: the name
+	// is looked up as a DMR caller's.
 	// S6 1.3.66: the card's two bottom lines. Line 1: the caller's coordinates in the Coordinate
 	// Format on one line (s6GeoCardLine), or "Location Pending" / "Caller: No Fix" / "No Location". Line 2: the
-	// distance and bearing from this radio, or "My GPS: No Fix". The card stays 10 s after every SPDR over.
+	// distance and bearing from this radio, or "---  ---". The card stays 10 s after every SPDR over.
 	// A DMR call that brought a position has the same two lines; one that brought none has them empty.
 	{
 		s6SpdrCardView_t v;
 
+		if (data->receiverElsewhere == false)
+		{
+			if (uiChannelModeScanShowsOther() == false) // the scan's screen shows another channel than the receiver's
+			{
+				s6SpdrCardFollowsChannel(); // S6 1.5.1: the caller's card belongs to the channel shown
+			}
+		}
 		if ((data->isTransmitting == false) && data->isSpdr && (data->receiverElsewhere == false) && s6SpdrCardGet(&v))
 		{
-			char name[SCREEN_LINE_BUFFER_SIZE + 1];
+			char name[MAX_DMR_ID_CONTACT_TEXT_LENGTH];
+			bool isContact = false;
 			const char *source = "ID:";
 			const char *fixed = s6CcPosText((s6CcPos_t)v.pos);
 
 			s6SpdrWipe(texts->callsign, sizeof(texts->callsign));
 			s6SpdrWipe(texts->callText, sizeof(texts->callText));
 			s6SpdrWipe(name, sizeof(name));
-			if (contactIDLookup((v.src & 0x00FFFFFF), CONTACT_CALLTYPE_PC, name) && (name[0] != 0))
+			if (uiUtilitySpdrCallerName(v.src, name, &isContact))
 			{
 				source = name;
 			}
 			// S6 1.3.41: a contact's name is shown whole ("Radio B"), never cut at its first space
-			s6CallerSplit(source, (source == name), texts->callsign, sizeof(texts->callsign), texts->callText, sizeof(texts->callText));
+			s6CallerSplit(source, isContact, texts->callsign, sizeof(texts->callsign), texts->callText, sizeof(texts->callText));
 			s6SpdrWipe(name, sizeof(name)); // M18: the contact's name, a copy of the caller's
 
 			data->isReceivingCall = true;
@@ -1986,6 +2046,8 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 			{
 				snprintf(texts->callLine1, sizeof(texts->callLine1), "%s", fixed);
 				data->callLine1Text = texts->callLine1;
+				(void)s6LhRadioStrip(false, 0.0, 0.0, texts->callStrip);
+				data->callLine2Text = texts->callStrip;
 			}
 			else
 			{
@@ -2007,7 +2069,7 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	{
 		s6GeoCardLine(s6CoordFormatFromByte(nonVolatileSettings.coordinateFormat), cardLat, cardLon, texts->callLine1);
 		data->callLine1Text = texts->callLine1;
-		s6LhRadioStrip(true, cardLat, cardLon, texts->callStrip);
+		(void)s6LhRadioStrip(true, cardLat, cardLon, texts->callStrip);
 		data->callLine2Text = texts->callStrip;
 	}
 #if defined(S6_SPDR_SENDER)
@@ -2156,7 +2218,7 @@ void uiUtilityHomeScreenDrawStatusBar(void)
 #endif
 }
 
-void uiUtilityDrawFMMicLevelBarGraph(void)
+void uiUtilityDrawFMMicLevelBarGraph(bool micOn)
 {
 	trxReadVoxAndMicStrength();
 
@@ -2178,6 +2240,11 @@ void uiUtilityDrawFMMicLevelBarGraph(void)
 #endif
 			, DISPLAY_SIZE_X);
 
+	if (micOn == false)
+	{
+		barWidth = 0;
+	}
+
 	drawHeaderBar(&barWidth, 4);
 }
 
@@ -2187,20 +2254,113 @@ void uiUtilityDrawDMRMicLevelBarGraph(void)
 	drawHeaderBar(&barWidth, 4);
 }
 
+// S6 1.5.2: whom a programmed channel calls (functions/s6_channel_group.h)
+static s6ChannelGroup_t channelGroup = { 0, 0U, 0U };
+_Static_assert(S6_CG_PC_FLAG == PC_CALL_FLAG, "s6_channel_group.h: another private call flag");
+_Static_assert(S6_CG_TS_BITS == ((0x03 << (2 * CHANNEL_CHANNEL)) | (1 << ((3 * 2) + CHANNEL_CHANNEL))), "s6_channel_group.h: other time slot bits");
+
+static void channelGroupStore(uint32_t group, uint16_t ts)
+{
+	if (nonVolatileSettings.overrideTG != group)
+	{
+		settingsSet(nonVolatileSettings.overrideTG, group);
+	}
+	if (nonVolatileSettings.tsManualOverride != ts)
+	{
+		settingsSet(nonVolatileSettings.tsManualOverride, ts);
+	}
+}
+
+// A channel is loaded. 0: a private call on it ends as well.
+void channelGroupLoad(int channel)
+{
+	uint32_t group = nonVolatileSettings.overrideTG;
+	uint16_t ts = nonVolatileSettings.tsManualOverride;
+
+	if (s6CgLoad(&channelGroup, channel, &group, &ts))
+	{
+		channelGroupStore(group, ts);
+		menuPrivateCallClear();
+	}
+}
+
+// S6 1.5.2: the accepted private call in the VFO, and what was chosen by hand before it (0: nothing, the VFO's own Contact)
+static uint32_t vfoCallId = 0;
+static uint32_t vfoCallBefore = 0;
+static uint16_t vfoCallTsBefore = 0U; // the time slots before it: the caller's slot goes with the call
+
+void channelGroupLeaveVfo(void)
+{
+	uint32_t group = nonVolatileSettings.overrideTG;
+	uint16_t ts = (vfoPrivateCallIsOn() ? vfoCallTsBefore : nonVolatileSettings.tsManualOverride);
+
+	s6CgLeaveVfo(&channelGroup, &group, vfoPrivateCallIsOn(), vfoCallBefore);
+	vfoCallId = 0;
+	channelGroupStore(group, ts);
+	menuPrivateCallClear();
+}
+
+void channelGroupEnterVfo(void)
+{
+	uint32_t group = nonVolatileSettings.overrideTG;
+	uint16_t ts = nonVolatileSettings.tsManualOverride;
+
+	s6CgEnterVfo(&channelGroup, &group, &ts);
+	vfoCallId = 0;
+	channelGroupStore(group, ts);
+	menuPrivateCallClear();
+}
+
+// What is saved: no group and no private call (the radio always starts on the channels)
+void channelGroupKept(uint32_t *group, uint16_t *ts)
+{
+	if (vfoPrivateCallIsOn())
+	{
+		*ts = vfoCallTsBefore;
+	}
+	s6CgEnd(channelGroup.callOn, channelGroup.tsBefore, group, ts);
+}
+
+// A private call accepted on this channel is on: PTT answers it
+bool channelGroupCallIsOn(int channel)
+{
+	return s6CgCallIsOn(&channelGroup, channel, nonVolatileSettings.overrideTG);
+}
+
+// The Contact the receive filter lets in besides the RX Group List: the channel's own, also while a private call is answered
+uint32_t channelGroupHeard(void)
+{
+	return (((channelGroup.callOn != 0) && s6CgIsPrivate(trxTalkGroupOrPcId)) ? codeplugContactGetPackedId(&currentContactData) : trxTalkGroupOrPcId);
+}
+
+bool vfoPrivateCallIsOn(void)
+{
+	return ((vfoCallId != 0) && (nonVolatileSettings.overrideTG == vfoCallId));
+}
+
+void vfoPrivateCallEnd(void)
+{
+	channelGroupStore(vfoCallBefore, vfoCallTsBefore);
+	vfoCallId = 0;
+	trxUpdateTsForCurrentChannelWithSpecifiedContact(&currentContactData);
+}
+
+// A private call is accepted in the VFO; before its caller and slot are set
+static void vfoPrivateCallBegin(uint32_t id)
+{
+	if (vfoPrivateCallIsOn() == false) // a second caller: what was there before the first
+	{
+		vfoCallBefore = nonVolatileSettings.overrideTG;
+		vfoCallTsBefore = nonVolatileSettings.tsManualOverride;
+	}
+	vfoCallId = (id | (PC_CALL_FLAG << 24));
+}
+
+// Chosen by hand (the VFO's quick list, a Quick Key) or accepted (acceptPrivateCall())
 void setOverrideTGorPC(uint32_t tgOrPc, bool privateCall)
 {
-	uiDataGlobal.tgBeforePcMode = 0;
-
 	if (privateCall)
 	{
-		// Private Call
-
-		if ((trxTalkGroupOrPcId >> 24) != PC_CALL_FLAG)
-		{
-			// if the current Tx TG is a TalkGroup then save it so it can be restored after the end of the private call
-			uiDataGlobal.tgBeforePcMode = trxTalkGroupOrPcId;
-		}
-
 		tgOrPc |= (PC_CALL_FLAG << 24);
 	}
 
@@ -2282,7 +2442,7 @@ bool s6PowerStep(bool up)
 	return (s6ChannelPowerLevel(currentChannelData->libreDMR_Power) != before);
 }
 
-// S6 1.3.26: no pop-up while the power changes, the card shows it: the card is drawn again
+// The card is drawn again: the new level shows there, in no box (spec 2.8)
 static void s6PowerRedrawCard(bool changed)
 {
 	if (changed && uiUtilityHomeScreenIsActive())
@@ -2301,20 +2461,49 @@ static void s6PowerRedrawCard(bool changed)
 	}
 }
 
-// S6 1.3.26 (a held # gave a high beep, then a lower one, and did nothing): a press which does nothing
-// gives the error beep, and only that (1.3.21's rule): the key's release beep is not played (applicationMain.c)
+// S6 1.5.2 (spec 5.1 no. 8a): one press, one tone. True: this press has had its tone, its release plays no Key tone
+// (keyBeepHandler() in applicationMain.c; the next press starts afresh)
 bool keyBeepSilentRelease = false;
 
+// The tone that says what a key press did, in place of the Key tone. For a typed value and a menu value: Key Beep Off does
+// not silence it
+void keyToneInstead(const int16_t *melody)
+{
+	keyBeepSilentRelease = true;
+	soundSetMelody(melody);
+}
+
+// S6 1.5.2 (spec 5.1 no. 8): a press which does nothing gives the Error tone, and only that. Key Beep Off silences it for a
+// key, not for a side button
 void tytButtonsPressDoesNothing(bool isKey)
 {
-	if (isKey) // a key's Long Press (* or #): the key beep of the Long Press plays it
-	{
-		nextKeyBeepMelody = (int16_t *)MELODY_ERROR_BEEP;
-		keyBeepSilentRelease = true;
-	}
-	else // the side buttons are not keys: no key beep plays it
+	if (isKey == false)
 	{
 		soundSetMelody(MELODY_ERROR_BEEP);
+	}
+	else if (settingsIsOptionBitSet(BIT_KEY_BEEP_OFF) == false)
+	{
+		keyToneInstead(MELODY_ERROR_BEEP);
+	}
+}
+
+// The end of a screen's key handling: no function took this key. Once a press: at its release, or when it is held
+void keyPressDoesNothing(uiEvent_t *ev)
+{
+	bool heldNow = ((ev->keys.event & (KEY_MOD_LONG | KEY_MOD_DOWN)) == (KEY_MOD_LONG | KEY_MOD_DOWN));
+
+	if ((ev->events & KEY_EVENT) && (ev->keys.key != 0) && (heldNow || EVENTCHECK_SHORTUP(ev->keys)))
+	{
+		tytButtonsPressDoesNothing(true);
+	}
+}
+
+// The same in a menu, where Up and Down move the line when they go down
+void menuKeyDoesNothing(uiEvent_t *ev)
+{
+	if ((ev->keys.key != KEY_UP) && (ev->keys.key != KEY_DOWN))
+	{
+		keyPressDoesNothing(ev);
 	}
 }
 
@@ -2406,17 +2595,45 @@ void uiUtilityBuildTgOrPCDisplayName(char *nameBuf, int bufferLen)
 
 void acceptPrivateCall(uint32_t id, int timeslot)
 {
+	bool onChannel = (menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE);
+
+	// S6 1.5.2: during a scan the caller is answered on the caller's channel (VFO: frequency). First: loading a channel ends an earlier call
+	if (onChannel)
+	{
+		uiChannelModeCallAccepted();
+	}
+	else
+	{
+		uiVFOModeCallAccepted();
+	}
+
 	uiDataGlobal.PrivateCall.state = PRIVATE_CALL;
 	uiDataGlobal.PrivateCall.lastID = (id & 0xffffff);
 	uiDataGlobal.receivedPcId = 0x00;
 
+	if (onChannel)
+	{
+		s6CgCall(&channelGroup, uiDataGlobal.currentSelectedChannelNumber, nonVolatileSettings.overrideTG, nonVolatileSettings.tsManualOverride); // S6 1.5.2
+	}
+	else
+	{
+		vfoPrivateCallBegin(uiDataGlobal.PrivateCall.lastID);
+	}
 	setOverrideTGorPC(uiDataGlobal.PrivateCall.lastID, true);
+	trxTalkGroupOrPcId = nonVolatileSettings.overrideTG; // S6 1.5.2: at once: with a menu open nothing loads the channel before PTT
 
 #if !defined(PLATFORM_GD77S)
-	if (timeslot != trxGetDMRTimeSlot())
+	bool otherSlot = (timeslot != trxGetDMRTimeSlot());
+
+	if (monitorModeData.isEnabled)
+	{
+		otherSlot = (otherSlot || (timeslot != monitorModeData.savedDMRTs)); // S6 1.5.2: Monitor may be on the caller's slot already
+		monitorModeData.savedDMRTs = timeslot; // its end does not take the caller's slot away
+	}
+	if (otherSlot)
 	{
 		trxSetDMRTimeSlot(timeslot, true);
-		tsSetManualOverride(((menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE) ? CHANNEL_CHANNEL : (CHANNEL_VFO_A + nonVolatileSettings.currentVFONumber)), (timeslot + 1));
+		tsSetManualOverride((onChannel ? CHANNEL_CHANNEL : (CHANNEL_VFO_A + nonVolatileSettings.currentVFONumber)), (timeslot + 1));
 	}
 #else
 	UNUSED_PARAMETER(timeslot);
@@ -2433,9 +2650,9 @@ static uint16_t tytTalkPermitDelay = 0;
 void tytButtonsLoad(void)
 {
 	// Side Button 1 + knob: TX Power. S6 1.3.19: Side Button 1 Short Press
-	// Scan On/Off, Side Button 2 + knob Talkgroup, Up/Down Short Press Zone Up/Down, Up/Down Long Press Squelch Up/Down.
+	// Scan On/Off, Up/Down Short Press Zone Up/Down, Up/Down Long Press Squelch Up/Down.
 	static const uint8_t standard[TYT_BTN_NUM] = { TYT_FN_SCAN, TYT_FN_UNASSIGNED, TYT_FN_UNASSIGNED, TYT_FN_MONITOR,
-			TYT_KNOB_TX_POWER, TYT_KNOB_TALKGROUP, TYT_FN_KEYPAD_LOCK, TYT_FN_UNASSIGNED, TYT_UPDOWN_ZONE, TYT_UPDOWN_LONG_SQUELCH };
+			TYT_KNOB_TX_POWER, TYT_KNOB_UNASSIGNED, TYT_FN_KEYPAD_LOCK, TYT_FN_UNASSIGNED, TYT_UPDOWN_ZONE, TYT_UPDOWN_LONG_SQUELCH };
 	uint8_t raw[TYT_BTN_NUM];
 
 	if (EEPROM_Read(TYT_BUTTONS_ADDR, raw, TYT_BTN_NUM) == false)
@@ -2451,7 +2668,11 @@ void tytButtonsLoad(void)
 		uint8_t limit = (isKnob ? TYT_KNOB_NUM : ((i == TYT_BTN_UPDOWN_SHORT) ? TYT_UPDOWN_SHORT_NUM :
 				((i == TYT_BTN_UPDOWN_LONG) ? TYT_UPDOWN_LONG_NUM : TYT_FN_NUM)));
 
-		if (raw[i] >= limit)
+		if (isKnob && (raw[i] == TYT_KNOB_STORED_TALKGROUP))
+		{
+			tytButtonsTable[i] = TYT_KNOB_UNASSIGNED;
+		}
+		else if (raw[i] >= limit)
 		{
 			tytButtonsTable[i] = standard[i];
 		}
@@ -2476,14 +2697,14 @@ void tytButtonsLoad(void)
 	tytButtonsLoaded = true;
 }
 
-uint16_t tytTalkPermitDelayMs(void)
+uint16_t tytTalkPermitToneDelayMs(void)
 {
 	if (tytButtonsLoaded == false)
 	{
 		tytButtonsLoad();
 	}
 
-	return tytTalkPermitDelay;
+	return s6TalkPermitToneDelay(tytTalkPermitDelay);
 }
 
 uint8_t tytButtonsGet(int slot)
@@ -2517,7 +2738,7 @@ bool tytButtonsUnlockRequested(uint8_t key, uint16_t keyEvent, uint32_t buttons)
 }
 
 // TYT project: Monitor is the Long Press function of a side button (the standard: Side Button 2). It starts when
-// that button, alone, is held to the extra long time, and it ends when the button is released.
+// that button, alone, is held (S6 1.5.2: at the Long Press, as every long function), and it ends when the button is released.
 static uint32_t tytMonitorButton = BUTTON_SK2;
 
 static bool tytMonitorStartRequested(uiEvent_t *ev)
@@ -2527,13 +2748,13 @@ static bool tytMonitorStartRequested(uiEvent_t *ev)
 		return false;
 	}
 
-	if ((tytButtonsGet(TYT_BTN_SB2_LONG) == TYT_FN_MONITOR) && (ev->buttons == (BUTTON_SK2_EXTRA_LONG_DOWN | BUTTON_SK2)))
+	if ((tytButtonsGet(TYT_BTN_SB2_LONG) == TYT_FN_MONITOR) && (ev->buttons == (BUTTON_SK2_LONG_DOWN | BUTTON_SK2)))
 	{
 		tytMonitorButton = BUTTON_SK2;
 		return true;
 	}
 
-	if ((tytButtonsGet(TYT_BTN_SB1_LONG) == TYT_FN_MONITOR) && (ev->buttons == (BUTTON_SK1_EXTRA_LONG_DOWN | BUTTON_SK1)))
+	if ((tytButtonsGet(TYT_BTN_SB1_LONG) == TYT_FN_MONITOR) && (ev->buttons == (BUTTON_SK1_LONG_DOWN | BUTTON_SK1)))
 	{
 		tytMonitorButton = BUTTON_SK1;
 		return true;
@@ -2552,6 +2773,42 @@ static bool tytMonitorButtonIsHeld(uiEvent_t *ev)
 	return (BUTTONCHECK_UNIQUE_DOWN(ev, BUTTON_SK2) && (ev->keys.key == 0));
 }
 
+// Monitor ends (its button is let go, or PTT is pressed): the channel's own mode, squelch,
+// filters, Color Code and Time Slot come back.
+void monitorModeEnd(void)
+{
+	if (monitorModeData.isEnabled == false)
+	{
+		return;
+	}
+
+	monitorModeData.dmrTimeout = 0; // the receiver's task does not go to FM any more
+	monitorModeData.isEnabled = false;
+
+	// Blindly set mode and BW, as maybe only FM BW has changed (MonitorMode ends to FM 25kHz if no DMR is detected)
+	// Anyway, trxSetModeAndBandwidth() won't do anything if the current mode and BW are identical,
+	trxSetModeAndBandwidth(currentChannelData->chMode, (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_BW_25K) != 0));
+
+	currentChannelData->sql = monitorModeData.savedSquelch;
+	nonVolatileSettings.dmrCcTsFilter = monitorModeData.savedDMRCcTsFilter;
+	nonVolatileSettings.dmrDestinationFilter = monitorModeData.savedDMRDestinationFilter;
+
+	switch (monitorModeData.savedRadioMode)
+	{
+		case RADIO_MODE_ANALOG:
+			trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+			break;
+		case RADIO_MODE_DIGITAL:
+			trxSetDMRColourCode(monitorModeData.savedDMRCc);
+			trxSetDMRTimeSlot(monitorModeData.savedDMRTs, true);
+			HRC6000InitDigitalDmrRx();
+			audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
+			break;
+		default: // RADIO_MODE_NONE
+			break;
+	}
+}
+
 bool handleMonitorMode(uiEvent_t *ev)
 {
 	// Time by which a DMR signal should have been decoded, including locking on to a DMR signal on a different CC
@@ -2565,42 +2822,12 @@ bool handleMonitorMode(uiEvent_t *ev)
 		if (tytMonitorButtonIsHeld(ev) == false) // TYT project: the button that has the Monitor function
 #endif
 		{
-			monitorModeData.isEnabled = false;
-
-			// Blindly set mode and BW, as maybe only FM BW has changed (MonitorMode ends to FM 25kHz if no DMR is detected)
-			// Anyway, trxSetModeAndBandwidth() won't do anything if the current mode and BW are identical,
-			trxSetModeAndBandwidth(currentChannelData->chMode, (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_BW_25K) != 0));
-
-			currentChannelData->sql = monitorModeData.savedSquelch;
-			nonVolatileSettings.dmrCcTsFilter = monitorModeData.savedDMRCcTsFilter;
-			nonVolatileSettings.dmrDestinationFilter = monitorModeData.savedDMRDestinationFilter;
-
-			switch (monitorModeData.savedRadioMode)
-			{
-				case RADIO_MODE_ANALOG:
-					trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-					break;
-				case RADIO_MODE_DIGITAL:
-					trxSetDMRColourCode(monitorModeData.savedDMRCc);
-					trxSetDMRTimeSlot(monitorModeData.savedDMRTs, true);
-					HRC6000InitDigitalDmrRx();
-					audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
-					break;
-				default: // RADIO_MODE_NONE
-					break;
-			}
+			monitorModeEnd();
 
 			headerRowIsDirty = true;
 
-			if (uiVFOModeSweepScanning(true))
-			{
-				uiVFOSweepScanModePause(false, false);
-			}
-			else
-			{
-				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-				(void)addTimerCallback(uiUtilityRenderQSODataAndUpdateScreen, 2000, menuSystemGetCurrentMenuNumber(), true);
-			}
+			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+			(void)addTimerCallback(uiUtilityRenderQSODataAndUpdateScreen, 2000, menuSystemGetCurrentMenuNumber(), true);
 
 			return true;
 		}
@@ -2613,17 +2840,10 @@ bool handleMonitorMode(uiEvent_t *ev)
 		if (tytMonitorStartRequested(ev) // TYT project: the button that has the Monitor function
 #endif
 				&& (trxGetMode() != RADIO_MODE_NONE)
-				&& (((uiDataGlobal.Scan.toneActive == false) &&
-						((uiDataGlobal.Scan.active == false) || (uiDataGlobal.Scan.active && (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED))))
-						|| uiVFOModeSweepScanning(false))
+				&& ((uiDataGlobal.Scan.toneActive == false) &&
+						((uiDataGlobal.Scan.active == false) || (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED)))
 		)
 		{
-
-			if (uiVFOModeSweepScanning(false))
-			{
-				uiVFOSweepScanModePause(true, true);
-			}
-
 			monitorModeData.savedRadioMode = trxGetMode();
 			monitorModeData.savedSquelch = currentChannelData->sql;
 			monitorModeData.savedDMRCcTsFilter = nonVolatileSettings.dmrCcTsFilter;
@@ -2974,9 +3194,6 @@ const char *getPowerLevelUnit(uint8_t level)
 void uiSetUTCDateTimeInSecs(time_t_custom UTCdateTimeInSecs)
 {
 	uiDataGlobal.dateTimeSecs = UTCdateTimeInSecs;
-#if ! defined(PLATFORM_GD77S)
-	daytimeThemeChangeUpdate(true);
-#endif
 }
 
 #ifdef USE_RTC
@@ -3190,255 +3407,9 @@ void setRtc_custom(time_t_custom tc)
 
 
 #if ! defined(PLATFORM_GD77S)
-ticksTimer_t daytimeThemeTimer;
-/*
-
-SUNRISET.C - computes Sun rise/set times, start/end of twilight, and
-             the length of the day at any date and latitude
-
-Written as DAYLEN.C, 1989-08-16
-
-Modified to SUNRISET.C, 1992-12-01
-
-(c) Paul Schlyter, 1989, 1992
-
-Released to the public domain by Paul Schlyter, December 1992
-
-*/
-/* +++Date last modified: 05-Jul-1997 */
-
-/******************************************************************/
-/* This function reduces any angle to within the first revolution */
-/* by subtracting or adding even multiples of 360.0 until the     */
-/* result is >= 0.0 and < 360.0                                   */
-/******************************************************************/
-#define INV360    (1.0 / 360.0)
-
-/*****************************************/
-/* Reduce angle to within 0..360 degrees */
-/*****************************************/
-static double revolution(double x)
-{
-	return(x - 360.0 * floor(x * INV360));
-}  /* revolution */
-
-/*********************************************/
-/* Reduce angle to within -180..+180 degrees */
-/*********************************************/
-static double rev180(double x)
-{
-	return(x - 360.0 * floor(x * INV360 + 0.5));
-}  /* revolution */
-
-/*******************************************************************/
-/* This function computes GMST0, the Greenwhich Mean Sidereal Time */
-/* at 0h UT (i.e. the sidereal time at the Greenwhich meridian at  */
-/* 0h UT).  GMST is then the sidereal time at Greenwich at any     */
-/* time of the day.  I've generelized GMST0 as well, and define it */
-/* as:  GMST0 = GMST - UT  --  this allows GMST0 to be computed at */
-/* other times than 0h UT as well.  While this sounds somewhat     */
-/* contradictory, it is very practical:  instead of computing      */
-/* GMST like:                                                      */
-/*                                                                 */
-/*  GMST = (GMST0) + UT * (366.2422/365.2422)                      */
-/*                                                                 */
-/* where (GMST0) is the GMST last time UT was 0 hours, one simply  */
-/* computes:                                                       */
-/*                                                                 */
-/*  GMST = GMST0 + UT                                              */
-/*                                                                 */
-/* where GMST0 is the GMST "at 0h UT" but at the current moment!   */
-/* Defined in this way, GMST0 will increase with about 4 min a     */
-/* day.  It also happens that GMST0 (in degrees, 1 hr = 15 degr)   */
-/* is equal to the Sun's mean longitude plus/minus 180 degrees!    */
-/* (if we neglect aberration, which amounts to 20 seconds of arc   */
-/* or 1.33 seconds of time)                                        */
-/*                                                                 */
-/*******************************************************************/
-static double greenwhich_mean_sideral_time_at_0_UT(double d)
-{
-    double sidtim0;
-
-    /* Sidtime at 0h UT = L (Sun's mean longitude) + 180.0 degr  */
-    /* L = M + w, as defined in sunpos().  Since I'm too lazy to */
-    /* add these numbers, I'll let the C compiler do it for me.  */
-    /* Any decent C compiler will add the constants at compile   */
-    /* time, imposing no runtime or code overhead.               */
-    sidtim0 = revolution((180.0 + 356.0470 + 282.9404) + (0.9856002585 + 4.70935E-5) * d);
-    return sidtim0;
-}
-
-/******************************************************/
-/* Computes the Sun's ecliptic longitude and distance */
-/* at an instant given in d, number of days since     */
-/* 2000 Jan 0.0.  The Sun's ecliptic latitude is not  */
-/* computed, since it's always very near 0.           */
-/******************************************************/
-static void sunpos(double d, double *lon, double *r)
-{
-    double M,         /* Mean anomaly of the Sun */
-           w,         /* Mean longitude of perihelion */
-           /* Note: Sun's mean longitude = M + w */
-           e,         /* Eccentricity of Earth's orbit */
-           E,         /* Eccentric anomaly */
-           x, y,      /* x, y coordinates in orbit */
-           v;         /* True anomaly */
-
-    /* Compute mean elements */
-    M = revolution(356.0470 + 0.9856002585 * d);
-    w = 282.9404 + 4.70935E-5 * d;
-    e = 0.016709 - 1.151E-9 * d;
-
-    /* Compute true longitude and radius vector */
-    E = M + e * RADEG * SIND(M) * (1.0 + e * COSD(M));
-    x = COSD(E) - e;
-    y = sqrt(1.0 - e*e) * SIND(E);
-    *r = sqrt(x*x + y*y);              /* Solar distance */
-    v = ATAN2D(y, x);                  /* True anomaly */
-    *lon = v + w;                        /* True solar longitude */
-    if (*lon >= 360.0)
-    {
-        *lon -= 360.0;                   /* Make it 0..360 degrees */
-    }
-}
-
-/******************************************************/
-/* Computes the Sun's equatorial coordinates RA, Decl */
-/* and also its distance, at an instant given in d,   */
-/* the number of days since 2000 Jan 0.0.             */
-/******************************************************/
-static void sun_RA_dec(double d, double *RA, double *dec, double *r)
-{
-	double lon, obl_ecl, x, y, z;
-
-	/* Compute Sun's ecliptical coordinates */
-	sunpos(d, &lon, r);
-
-	/* Compute ecliptic rectangular coordinates (z=0) */
-	x = *r * COSD(lon);
-	y = *r * SIND(lon);
-
-	/* Compute obliquity of ecliptic (inclination of Earth's axis) */
-	obl_ecl = 23.4393 - 3.563E-7 * d;
-
-	/* Convert to equatorial rectangular coordinates - x is unchanged */
-	z = y * SIND(obl_ecl);
-	y = y * COSD(obl_ecl);
-
-	/* Convert to spherical coordinates */
-	*RA = ATAN2D(y, x);
-	*dec = ATAN2D(z, sqrt(x*x + y*y));
-}
-
-/***************************************************************************/
-/* Note: year,month,date = calendar date, 1801-2099 only.             */
-/*       Eastern longitude positive, Western longitude negative       */
-/*       Northern latitude positive, Southern latitude negative       */
-/*       The longitude value IS critical in this function!            */
-/*       altit = the altitude which the Sun should cross              */
-/*               Set to -35/60 degrees for rise/set, -6 degrees       */
-/*               for civil, -12 degrees for nautical and -18          */
-/*               degrees for astronomical twilight.                   */
-/*         upper_limb: non-zero -> upper limb, zero -> center         */
-/*               Set to non-zero (e.g. 1) when computing rise/set     */
-/*               times, and to zero when computing start/end of       */
-/*               twilight.                                            */
-/*        *rise = where to store the rise time                        */
-/*        *set  = where to store the set  time                        */
-/*                Both times are relative to the specified altitude,  */
-/*                and thus this function can be used to comupte       */
-/*                various twilight times, as well as rise/set times   */
-/* Return value:  0 = sun rises/sets this day, times stored at        */
-/*                    *trise and *tset.                               */
-/*               +1 = sun above the specified "horizon" 24 hours.     */
-/*                    *trise set to time when the sun is at south,    */
-/*                    minus 12 hours while *tset is set to the south  */
-/*                    time plus 12 hours. "Day" length = 24 hours     */
-/*               -1 = sun is below the specified "horizon" 24 hours   */
-/*                    "Day" length = 0 hours, *trise and *tset are    */
-/*                    both set to the time when the sun is at south.  */
-/*                                                                    */
-/**********************************************************************/
-int sunriset(int year, int month, int day, double lon, double lat, double altit, int upper_limb, double *trise, double *tset)
-{
-	double  d,  /* Days since 2000 Jan 0.0 (negative before) */
-	sr,         /* Solar distance, astronomical units */
-	sRA,        /* Sun's Right Ascension */
-	sdec,       /* Sun's declination */
-	sradius,    /* Sun's apparent radius */
-	t,          /* Diurnal arc */
-	tsouth,     /* Time when Sun is at south */
-	sidtime;    /* Local sidereal time */
-
-	int rc = 0; /* Return cde from function - usually 0 */
-
-	/* Compute d of 12h local mean solar time */
-	d = DAYS_SINCE_2000_JAN_0(year, month, day) + 0.5 - lon / 360.0;
-
-	/* Compute local sideral time of this moment */
-	//Greenwhich Mean Sidereal Time at 0h UT
-	sidtime = revolution(greenwhich_mean_sideral_time_at_0_UT(d) + 180.0 + lon);
-
-	/* Compute Sun's RA + Decl at this moment */
-	sun_RA_dec(d, &sRA, &sdec, &sr);
-
-	/* Compute time when Sun is at south - in hours UT */
-	tsouth = 12.0 - rev180(sidtime - sRA)/15.0;
-
-	/* Compute the Sun's apparent radius, degrees */
-	sradius = 0.2666 / sr;
-
-	/* Do correction to upper limb, if necessary */
-	if (upper_limb)
-	{
-		altit -= sradius;
-	}
-
-	/* Compute the diurnal arc that the Sun traverses to reach */
-	/* the specified altitide altit: */
-	{
-		double cost;
-		cost = (SIND(altit) - SIND(lat) * SIND(sdec)) / (COSD(lat) * COSD(sdec));
-		if (cost >= 1.0)
-		{
-			rc = -1; t = 0.0;       /* Sun always below altit */
-		}
-		else if (cost <= -1.0)
-		{
-			rc = +1; t = 12.0;      /* Sun always above altit */
-		}
-		else
-		{
-			t = ACOSD(cost)/15.0;   /* The diurnal arc, hours */
-		}
-	}
-
-	/* Store rise and set times - in hours UT */
-	*trise = tsouth - t;
-	*tset  = tsouth + t;
-
-	return rc;
-}  /* __sunriset__ */
-
-void daytimeThemeChangeUpdate(bool startup)
-{
-	if (settingsLocationIsValid() && settingsIsOptionBitSet(BIT_AUTO_NIGHT))
-	{
-		ticksTimerStart(&daytimeThemeTimer, (startup ? 2000 : DAYTIME_THEME_TIMER_INTERVAL));
-		return;
-	}
-
-	ticksTimerReset(&daytimeThemeTimer);
-}
-
-void daytimeThemeApply(DayTime_t daytime)
+static void daytimeThemeApply(DayTime_t daytime)
 {
 	uiEvent_t e = { .buttons = 0, .keys = NO_KEYCODE, .rotary = 0, .function = FUNC_REDRAW, .events = FUNCTION_EVENT, .hasEvent = true, .time = ticksGetMillis() };
-
-	if (uiDataGlobal.daytimeOverridden == UNDEFINED)
-	{
-		uiDataGlobal.daytime = daytime;
-	}
 
 #if defined(HAS_COLOURS)
 	displayThemeResetToDefault(); // Apply new theme.
@@ -3454,85 +3425,22 @@ void daytimeThemeApply(DayTime_t daytime)
 	// Don't interrupt VP or melody for this.
 }
 
-void daytimeThemeTick(void)
-{
-	struct tm gmt;
-	time_t_custom now = uiDataGlobal.dateTimeSecs;
-
-	if (gmtime_r_Custom(&now, &gmt))
-	{
-		double trise, tset; // offsets (+/-, in hours) from midnight UTC
-		bool afterSunrise = false;
-		bool afterSunset = false;
-
-		if (sunriset((gmt.tm_year + 1900), (gmt.tm_mon + 1), gmt.tm_mday,
-				settingsLocationGetLongitude(), settingsLocationGetLatitude(), (-35.0 / 60.0), 1, &trise, &tset) == 0)
-		{
-			struct tm gmtOfMidnightToday = { .tm_year = gmt.tm_year, .tm_mon = gmt.tm_mon, .tm_mday = gmt.tm_mday, .tm_hour = 0, .tm_min = 0, .tm_sec = 0 };
-			time_t_custom timeMidnightToday = mktime_custom(&gmtOfMidnightToday);
-			time_t_custom timeRise = timeMidnightToday + (3600.0 * trise);
-			time_t_custom timeSet = timeMidnightToday + (3600.0 * tset);
-
-			// We past the current computed sunset time, then add 24 hours
-			// to get the next day Sunrise and Sunset times (approx).
-			if (now > timeSet)
-			{
-				timeRise += 86400;
-				timeSet += 86400;
-			}
-
-			if ((now >= timeRise) || (now < timeSet))
-			{
-				afterSunrise = true;
-			}
-
-			if ((now >= timeSet) || (now < timeRise))
-			{
-				afterSunset = true;
-			}
-
-			if (afterSunrise && (afterSunset == false) && (uiDataGlobal.daytime == NIGHT) && (uiDataGlobal.daytimeOverridden == UNDEFINED))
-			{
-				daytimeThemeApply(DAY);
-			}
-			else if (afterSunset && (uiDataGlobal.daytime == DAY) && (uiDataGlobal.daytimeOverridden == UNDEFINED))
-			{
-				daytimeThemeApply(NIGHT);
-			}
-		}
-	}
-}
-
+// Day / Night by hand, kept across a power cycle. toggle false: back to the standard, Day.
 void uiChannelModeOrVFOModeThemeDaytimeChange(bool toggle, bool isChannelMode)
 {
 	if (toggle)
 	{
-		if (uiDataGlobal.daytimeOverridden == UNDEFINED)
-		{
-			uiDataGlobal.daytimeOverridden = ((uiDataGlobal.daytime == DAY) ? NIGHT : DAY);
-		}
-		else
-		{
-			uiDataGlobal.daytimeOverridden = ((uiDataGlobal.daytimeOverridden == DAY) ? NIGHT : DAY);
-		}
-
-		if (settingsIsOptionBitSet(BIT_AUTO_NIGHT) == false)
-		{
-			settingsSetOptionBit(BIT_AUTO_NIGHT_OVERRIDE, true);
-			settingsSetOptionBit(BIT_AUTO_NIGHT_DAYTIME, (bool)uiDataGlobal.daytimeOverridden);
-		}
+		uiDataGlobal.daytimeOverridden = ((DAYTIME_CURRENT == DAY) ? NIGHT : DAY);
+		settingsSetOptionBit(BIT_DISPLAY_MODE_SET, true);
+		settingsSetOptionBit(BIT_DISPLAY_MODE_NIGHT, (uiDataGlobal.daytimeOverridden == NIGHT));
 	}
 	else
 	{
 		uiDataGlobal.daytimeOverridden = UNDEFINED;
-
-		if (settingsIsOptionBitSet(BIT_AUTO_NIGHT) == false)
-		{
-			settingsSetOptionBit(BIT_AUTO_NIGHT_OVERRIDE, false);
-		}
+		settingsSetOptionBit(BIT_DISPLAY_MODE_SET, false);
 	}
 
-	daytimeThemeApply(toggle ? uiDataGlobal.daytimeOverridden : uiDataGlobal.daytime);
+	daytimeThemeApply(DAYTIME_CURRENT);
 	uiDataGlobal.displayQSOStatePrev = QSO_DISPLAY_DEFAULT_SCREEN;
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 
@@ -3548,16 +3456,25 @@ void uiChannelModeOrVFOModeThemeDaytimeChange(bool toggle, bool isChannelMode)
 
 #endif
 
-bool txInhibitCheckAndWarn(void)
+// held: PTT is still down after the refusal. S6 1.5.2 (spec 2.8): the text stays as long, over it only another box (Volume)
+bool txInhibitCheckAndWarn(bool held)
 {
 	if (settingsIsOptionBitSet(BIT_TX_INHIBIT))
 	{
-		if ((uiNotificationIsVisible() == false) ||
-				(uiNotificationIsVisible() && uiNotificationGetId() != NOTIFICATION_ID_TX_INHIBIT))
-		{
-			uiNotificationShow(NOTIFICATION_TYPE_MESSAGE, NOTIFICATION_ID_TX_INHIBIT, 1000, currentLanguage->tx_inhibit, true);
+		int menu = menuSystemGetCurrentMenuNumber();
 
-			soundSetMelody(MELODY_ERROR_BEEP);
+		if ((menu == UI_CPS) || (menu == UI_POWER_OFF) || (menu == UI_SPLASH_SCREEN))
+		{
+			return true; // S6 1.5.2: never over these screens
+		}
+
+		if (uiNotificationIsVisible() && (uiNotificationGetId() == NOTIFICATION_ID_TX_INHIBIT))
+		{
+			uiNotificationKeep(S6_PTT_DENY_MIN_MS, held);
+		}
+		else if ((held == false) || (uiNotificationIsVisible() == false))
+		{
+			uiNotificationShow(NOTIFICATION_TYPE_MESSAGE, NOTIFICATION_ID_TX_INHIBIT, S6_PTT_DENY_MIN_MS, currentLanguage->tx_inhibit, true); // S6 1.5.1: the tone is the refused PTT's
 		}
 
 		return true;

@@ -6,8 +6,8 @@
 #include "task.h"
 #include "functions/featureArena.h"
 
+#if defined(ENABLE_SPECTRUM) // S6 1.5.2: the VFO sweep was the last user in the radio's build
 static uint8_t s_arena[FEATURE_ARENA_SIZE] __attribute__((aligned(8)));
-_Static_assert(sizeof(featureArenaSweep_t) <= FEATURE_ARENA_SIZE, "the VFO sweep share does not fit the feature arena");
 static featureArenaOwner_t s_owner = FEATURE_ARENA_FREE;
 
 void *featureArenaClaim(featureArenaOwner_t owner, size_t bytes)
@@ -64,3 +64,4 @@ featureArenaOwner_t featureArenaGetOwner(void)
 {
 	return s_owner;
 }
+#endif

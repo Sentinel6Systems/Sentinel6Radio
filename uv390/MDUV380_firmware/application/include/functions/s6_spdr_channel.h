@@ -9,8 +9,8 @@
  *   byte 38  bit 0x80, the channel's own Radio ID: cleared on load, so it is ignored (R45). Bytes 39-41 are then not
  *            an ID, and byte 42 is not the own-ID key mark.
  *   byte 41  Key: 1..12; anything else is "No Key" (R14). No Off, no TX Key.
- *   byte 42  was the SPDR Rate until 1.3.64. 1.3.65: SPDR is 1200 only; the byte is not read on
- *            an SPDR channel and is kept as stored.
+ *   byte 42  SPDR Rate, for sending only: 1 = 2400, 2 = 1600, 3 = 1200, 4 = 3200 in both time slots (spec 8b.16); anything
+ *            else is 1600, the standard. The CPS sets it; the radio does not show or change it and keeps it as stored.
  *   byte 27  TOT in 15 s steps: on an SPDR channel 0 (no limit) or 24 min or more reads as 95 (23 min 45 s) (R67).
  */
 #ifndef _S6_SPDR_CHANNEL_H_
@@ -62,6 +62,19 @@ static inline bool s6SpdrChannelIs(uint8_t ramFlags)
 	return ((ramFlags & S6_SPDR_RAM_FLAG) != 0U);
 }
 
+// S6 1.5.2 (spec 8b.1): a value that is no rate is 1600.
+// The rate of a call sent on this channel, as the call's flags have it (SPDR_RATE_2400, _1600, _1200 of crypto/spdr_core.h, _3200 of crypto/spdr_3200.h)
+static inline uint8_t s6SpdrChannelRate(uint8_t rateByte)
+{
+	return (((rateByte == 1U) || (rateByte == 3U) || (rateByte == 4U)) ? rateByte : 2U);
+}
+
+// 3200 fills both time slots of the channel (the badge is then "SPDR+")
+static inline bool s6SpdrRateIsBoth(uint8_t rate)
+{
+	return (rate == 4U);
+}
+
 static inline bool s6SpdrKeyNumberOk(uint8_t keyByte)
 {
 	return ((keyByte >= 1U) && (keyByte <= 12U));
@@ -76,7 +89,7 @@ typedef enum
 	S6_SPDR_PTT_NO_SENDER      // the key is usable, but this build has no SPDR sender: nothing is sent, no text
 } s6SpdrPtt_t;
 
-// S6 1.3.54 (leak fix): an SPDR call is only ever sent with the radio and the channel record in Digital mode. Anything
+// S6 1.3.54: an SPDR call is only ever sent with the radio and the channel record in Digital mode. Anything
 // else (an SPDR channel left in FM by any path) is refused with "SPDR Error" and nothing keys up: the FM transmitter
 // would send the microphone in clear. Checked by the TX screen before the SPDR checks and again by the sender before
 // it opens the TX gate.

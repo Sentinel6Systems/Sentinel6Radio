@@ -184,7 +184,7 @@ uint8_t spdr_flags_make(uint8_t rate, bool privateCall, bool emergency)
 bool spdr_flags_read(uint8_t flags, uint8_t *rate, bool *privateCall, bool *emergency)
 {
 	uint8_t r = flags & 7U;
-	if (((flags & 0xE0U) != 0U) || (spdr_rate_ok(r) == false)) // 1.3.65: 1200 only
+	if (((flags & 0xE0U) != 0U) || (spdr_rate_ok(r) == false))
 	{
 		return false;
 	}
@@ -199,6 +199,22 @@ void spdr_pi_build(const uint8_t e[16], const uint8_t v0[8], uint8_t flags, uint
 	pi10[0] = flags ^ e[6];
 	pi10[1] = SPDR_FID;
 	memcpy(&pi10[2], v0, 8);
+}
+
+uint32_t spdr_pi_unmark(const uint8_t in10[10], uint8_t out10[10])
+{
+	uint32_t toVoiceMs;
+
+	switch (in10[1])
+	{
+		case SPDR_PI_60MS:  toVoiceMs = 60U;  break;
+		case SPDR_PI_180MS: toVoiceMs = 180U; break;
+		case SPDR_PI_300MS: toVoiceMs = 300U; break;
+		default: return 0U;
+	}
+	memcpy(out10, in10, 10);
+	out10[1] = SPDR_FID;
+	return toVoiceMs;
 }
 
 bool spdr_pi_v0(const uint8_t pi10[10], uint8_t v0[8])

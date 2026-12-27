@@ -109,6 +109,12 @@ static volatile gpsReceiveData_t gpsRxData;
 static gpsReceiveData_t gpsRxData;
 static bool detectingBaudRate = true;
 static uint32_t gpsBaudDetectionDelayCounter = 0U;
+// S6 1.5.2: is there a receiver? A line heard: yes. The search silent for this many steps of 500 ticks, all 7 rates 17 times,
+// with the power on: no (about a minute). Else not known: switched off, the search not over, or no search because a rate is stored.
+#define S6_GPS_SILENT_STEPS      (17U * GPS_BAUDRATES_ARRAY_MAX)
+static bool gpsPowered = false;
+static bool gpsLineHeard = false;
+static uint32_t gpsSilentSteps = 0U;
 #endif
 
 
@@ -534,6 +540,7 @@ void gpsAndMicPower(bool on)
 void gpsPower(bool on)
 {
 #if defined(STM32F405xx)
+	gpsPowered = on;
 	if (on)
 	{
 #if defined(PLATFORM_MD380)
@@ -735,8 +742,26 @@ static uint16_t fletcher16(const uint8_t *data, uint8_t len)
 #endif
 
 #if defined(STM32F405xx)
+uint16_t gpsReceiverFeatures(void)
+{
+	if (gpsLineHeard)
+	{
+		return S6_GPS_FEATURE_FOUND;
+	}
+	return ((gpsSilentSteps >= S6_GPS_SILENT_STEPS) ? S6_GPS_FEATURE_NONE : 0U);
+}
+
+static void gpsReceiverStepSilent(void)
+{
+	if (gpsPowered && (gpsSilentSteps < S6_GPS_SILENT_STEPS))
+	{
+		gpsSilentSteps++;
+	}
+}
+
 void gpsStartBaudRateAutodetection(void)
 {
+	gpsSilentSteps = 0U;
 	gpsData.baudRateIndex = 0U;
 	detectingBaudRate = true;
 	gpsBaudDetectionDelayCounter = 0U;
@@ -801,6 +826,7 @@ void gpsTick(void)
 			gpsData.baudRateIndex = (gpsData.baudRateIndex + 1U) % GPS_BAUDRATES_ARRAY_MAX;
 			gpsSetBaudRateByIndex(gpsData.baudRateIndex);
 			gpsDataInputStartStop(true);
+			gpsReceiverStepSilent();
 		}
 	}
 #endif
@@ -838,6 +864,9 @@ void gpsTick(void)
 
 		if (gpsLine[0] == '$')
 		{
+#if defined(STM32F405xx)
+			gpsLineHeard = true;
+#endif
 			if (SETTINGS_GPS_MODE_GET(nonVolatileSettings) >= GPS_MODE_ON_NMEA)
 			{
 				USB_DEBUG_printf("%s\r\n", gpsLine);// Note. NMEA protocol requires CR LF

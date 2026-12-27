@@ -37,6 +37,13 @@ typedef struct
 
 #define S6_RXF_SPDR_FID        0x53U
 
+// S6 1.5.2: byte 1 of a call header or key header: SPDR. A key header's byte 1 is 0x53, 0x55 or 0x56 (its mark), and its
+// byte 0 can look like a group or private call. 0x54 is another maker's
+static inline bool s6RxFidIsSpdr(uint8_t fid)
+{
+	return ((fid == S6_RXF_SPDR_FID) || (fid == 0x55U) || (fid == 0x56U));
+}
+
 // S6 1.3.34 (SPDR ignores other signals that do not fit its protocol or selected key; SPDR guide R3,
 // R2): which receiver a call may reach, before the destination filter, Monitor included.
 //  - An SPDR channel never plays a DMR call, clear or encrypted, voice or data (R3). Its own receiver (the key and

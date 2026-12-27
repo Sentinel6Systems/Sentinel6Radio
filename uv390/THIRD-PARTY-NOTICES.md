@@ -16,6 +16,7 @@ The Sentinel6 firmware is made from these projects. Each part keeps its own lice
 | tiny-AES-c (kokke) | The AES-256 core | The Unlicense (public domain) |
 | DSD-FME Basic Privacy table (Copyright (C) 2010 DSD Author) | A table for two older encryption types; in the firmware, not used now | ISC |
 | Tables and steps for encrypted DMR voice, after DSD-FME (Copyright (C) 2010 DSD Author) | Error correction and frames of encrypted voice | ISC |
+| Terminus Font 4.49.1 (Copyright (C) 2020 Dimitar Toshkov Zhekov) | The letters of the screen: Sentinel6 Mono is made from it | SIL OFL 1.1 |
 | newlib, with the math library | The C library | BSD-style licences of its authors |
 | libgcc (GCC) | Support routines of the compiler | GPL-3.0 with the GCC Runtime Library Exception |
 

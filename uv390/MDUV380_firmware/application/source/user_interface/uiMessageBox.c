@@ -92,7 +92,11 @@ static void handleEvent(uiEvent_t *ev)
 		return;
 	}
 
-	if (KEYCHECK_SHORTUP(ev->keys, KEY_GREEN))
+	// S6 1.5.2 (spec 2.8): "Settings Updated" stays until a key, whichever
+	bool anyKey = ((uiDataGlobal.MessageBox.type == MESSAGEBOX_TYPE_INFO) && (uiDataGlobal.MessageBox.buttons == MESSAGEBOX_BUTTONS_OK) &&
+			(ev->events & KEY_EVENT) && (ev->keys.key != 0) && EVENTCHECK_SHORTUP(ev->keys));
+
+	if (KEYCHECK_SHORTUP(ev->keys, KEY_GREEN) || anyKey)
 	{
 		int greenHandled = (uiDataGlobal.MessageBox.buttons != MESSAGEBOX_BUTTONS_DISMISS);
 		bool res = false;
@@ -101,6 +105,7 @@ static void handleEvent(uiEvent_t *ev)
 		if ((uiDataGlobal.MessageBox.type == MESSAGEBOX_TYPE_PIN_CODE) &&
 				(uiDataGlobal.FreqEnter.index < uiDataGlobal.MessageBox.pinLength))
 		{
+			tytButtonsPressDoesNothing(true); // S6 1.5.2
 			return;
 		}
 
@@ -117,7 +122,7 @@ static void handleEvent(uiEvent_t *ev)
 
 				if (res == false)
 				{
-					menuMessageBoxExitCode |= MENU_STATUS_ERROR;
+					keyToneInstead(MELODY_ERROR_BEEP); // S6 1.5.2: a wrong typed value, also with Key Beep Off
 				}
 			}
 		}
@@ -152,12 +157,23 @@ static void handleEvent(uiEvent_t *ev)
 			menuSystemPopPreviousMenu();
 			return;
 		}
+		keyPressDoesNothing(ev); // S6 1.5.2: this box has no Red
 	}
 	else
 	{
-		if (uiDataGlobal.MessageBox.type == MESSAGEBOX_TYPE_PIN_CODE)
+		if (uiDataGlobal.MessageBox.type != MESSAGEBOX_TYPE_PIN_CODE)
+		{
+			keyPressDoesNothing(ev); // S6 1.5.2
+		}
+		else
 		{
 			bool redraw = false;
+			bool isDigit = ((ev->keys.key >= '0') && (ev->keys.key <= '9'));
+
+			if ((isDigit == false) && (ev->keys.key != KEY_LEFT))
+			{
+				keyPressDoesNothing(ev); // S6 1.5.2
+			}
 
 			if ((uiDataGlobal.FreqEnter.index > 0) && KEYCHECK_PRESS(ev->keys, KEY_LEFT))
 			{
@@ -223,11 +239,6 @@ static void updateScreen(bool forceRedraw)
 			char pinStr[SCREEN_LINE_BUFFER_SIZE] = { 0 };
 			int16_t xCursor = -1;
 			int16_t yCursor = -1;
-#if defined(HAS_COLOURS)
-			bool dblHeight = settingsIsOptionBitSet(BIT_UI_USES_DOUBLE_HEIGHT);
-#else
-			const bool dblHeight = false;
-#endif
 
 			if (forceRedraw)
 			{
@@ -249,7 +260,7 @@ static void updateScreen(bool forceRedraw)
 			memcpy(pinStr, uiDataGlobal.FreqEnter.digits, SAFE_MIN(uiDataGlobal.MessageBox.pinLength, FREQ_ENTER_DIGITS_MAX));
 
 			displayThemeApply(THEME_ITEM_FG_TEXT_INPUT, THEME_ITEM_BG);
-			displayPrintCenteredDoubleHeight((DISPLAY_Y_POS_RX_FREQ - (dblHeight ? FONT_SIZE_3_HEIGHT : 0)), pinStr, FONT_SIZE_3, dblHeight);
+			displayPrintCentered(DISPLAY_Y_POS_RX_FREQ, pinStr, FONT_SIZE_3);
 
 			// Cursor
 			if (uiDataGlobal.FreqEnter.index < uiDataGlobal.MessageBox.pinLength)

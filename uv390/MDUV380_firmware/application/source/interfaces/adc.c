@@ -101,7 +101,7 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc)
 	// S6 1.3.64 (battery run 2): no reading made while transmitting or within 30 s after goes into the average
 	// (functions/s6_battery.h); batteryVoltage above, the switch-off's reading, is not held
 	{
-		static s6BatAvgHold_t avgHold = { .txSeen = false, .txEndAt = 0 };
+		static s6BatAvgHold_t avgHold; // all 0
 		uint32_t now = ticksGetMillis();
 
 		averageBatteryVoltage = s6BatAvgStep(&avgHold, now, averageBatteryVoltage, fineVoltage, trxTransmissionEnabled,

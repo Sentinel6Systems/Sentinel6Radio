@@ -14,7 +14,7 @@ static const uint32_t INTERVALS[S6_LOWBAT_LEVELS + 1] = { 0, (5U * 60U * 1000U),
 static const uint8_t LINES[S6_LOWBAT_LEVELS + 1] = { 0, 10, 2, 0 };
 static const uint32_t INTERVALS[S6_LOWBAT_LEVELS + 1] = { 0, (10U * 60U * 1000U), (5U * 60U * 1000U), 30000U };
 #endif
-#if defined(S6_LOWBAT_NEG_OLD_LINES) && defined(__arm__)
+#if (defined(S6_LOWBAT_NEG_OLD_LINES) || defined(S6_LOWBAT_NEG_RESTART)) && defined(__arm__)
 #error "S6_LOWBAT_NEG_* are host-test negative controls only"
 #endif
 
@@ -54,19 +54,46 @@ static uint8_t levelFor(int percent)
 	return level;
 }
 
-static void forgetReadings(s6LowBat_t *s)
+// No reading counts now: the counts stand still
+static void holdCounts(s6LowBat_t *s, uint32_t ms)
 {
-	memset(s->below, 0, sizeof(s->below));
+#if defined(S6_LOWBAT_NEG_RESTART)
+	(void)ms;
+	memset(s->below, 0, sizeof(s->below)); // host-test negative control: every transmission starts them again
 	s->above = false;
+#else
+	for (uint8_t i = 1; i <= S6_LOWBAT_LEVELS; i++)
+	{
+		s->belowAt[i] += ms;
+	}
+	s->aboveAt += ms;
+#endif
 }
 
 bool s6LowBatTick(s6LowBat_t *s, uint32_t now, int percent, bool transmitting)
 {
+	uint32_t passed = (now - s->lastAt);
+	bool settled = s6BatRested(&s->rest, now, transmitting);
+
+	s->lastAt = now;
+	if (settled == false)
+	{
+		holdCounts(s, passed);
+	}
+
 	if (transmitting)
 	{
 		s->inTx = true;
-		forgetReadings(s);
-		return false;
+		// S6 1.5.2: due while the user talks: now, the voice goes on (spec 5.1, 7b)
+#if defined(S6_LOWBAT_NEG_WAITS)
+		return false; // negative control: it waits for the end of the transmission
+#else
+		if ((s->level > 0) && reached(now, s->nextAt))
+		{
+			s->due = true;
+		}
+		return s->due;
+#endif
 	}
 
 	if (s->inTx)
@@ -75,8 +102,6 @@ bool s6LowBatTick(s6LowBat_t *s, uint32_t now, int percent, bool transmitting)
 		s->txSeen = true;
 		s->txEndAt = now;
 	}
-
-	bool settled = ((s->txSeen == false) || reached(now, (s->txEndAt + S6_LOWBAT_TX_SETTLE_MS)));
 
 	if (settled)
 	{
@@ -150,7 +175,7 @@ bool s6LowBatTick(s6LowBat_t *s, uint32_t now, int percent, bool transmitting)
 		s->due = false;
 	}
 
-	// Never during a transmission, and not in the first second after one
+	// Not in the first second after a transmission: its own tone sounds then
 	if (s->due && s->txSeen && (reached(now, (s->txEndAt + S6_LOWBAT_AFTER_TX_MS)) == false))
 	{
 		return false;

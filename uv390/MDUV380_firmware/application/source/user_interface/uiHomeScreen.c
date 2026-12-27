@@ -72,13 +72,8 @@
 #endif
 #define TOT_BAR_HEIGHT           5
 #define TOT_WARNING_SECS         10
-// The callsign uses the biggest font, reduced to 3/4 (12x24 pixels): there is no font between 8x16 and 16x32
-#define CALLSIGN_CHAR_WIDTH      ((CHAR_WIDTH_BIG * 3) / 4)
-#define CALLSIGN_CHAR_HEIGHT     ((FONT_SIZE_4_HEIGHT * 3) / 4)
-#define CALLSIGN_MAX_LEN         12 // the last character still needs the room of a full size one to be drawn
-#define CALLSIGN_Y               (HOME_Y_POS_FREQUENCY + ((FONT_SIZE_4_HEIGHT - CALLSIGN_CHAR_HEIGHT) / 2))
+#define CHAR_WIDTH_REDUCED       12 // FONT_SIZE_REDUCED
 #define INFO_MAX_LEN             HOME_INFO_MAX_LEN
-#define STATUS_CLOCK_LEN          5
 #define STATUS_FLAGS_MAX_LEN      6
 
 // Note: displayFillRect() is drawing with the foreground colour when isInverted is false, the other shapes when it's true.
@@ -154,7 +149,7 @@ void uiHomeScreenDrawBattery(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t
 #define CALL_NAME_H   16
 #define CALL_ID_Y     (CARD_Y + 40) // "ID 1234567" under a name
 #define CALL_LINE1_Y  (CARD_Y + 49) // the caller's coordinates, or the state text
-#define CALL_LINE2_Y  (CARD_Y + 58) // distance and bearing, or "My GPS: No Fix"
+#define CALL_LINE2_Y  (CARD_Y + 58) // distance and bearing, or "---  ---"
 #define CALL_LINE_H   8
 #define SIG_X         4
 #define SIG_Y         113
@@ -278,6 +273,12 @@ static int16_t drawIcon(int16_t x, int16_t y, const char *const *rows)
 	return (x + width);
 }
 
+// S6 1.5.2: for the Contacts list
+void uiHomeScreenDrawIcon(int16_t x, int16_t y, const char *const *rows)
+{
+	(void)drawIcon(x, y, rows);
+}
+
 static void drawStatusBar(const uiHomeScreenData_t *data)
 {
 	char buffer[SCREEN_LINE_BUFFER_SIZE];
@@ -330,8 +331,8 @@ static void drawStatusBar(const uiHomeScreenData_t *data)
 	// S6 1.3.29: always, for the channel the card shows, also while the scan looks (1.3.26 hid it)
 	{
 		// S6 1.3.34: SPDR (violet) on an SPDR channel, idle and while sending (s6ModeBadge, test_shown)
-		const uint32_t BADGE_INK[] = { TYT_GREEN, TYT_BLUE, TYT_VIOLET }; // by s6Badge_t (1.3.41: no ENC; 1.3.42: no KEY?)
-		s6Badge_t badge = s6ModeBadge(data->isDigital, data->isSpdr, data->encState);
+		const uint32_t BADGE_INK[] = { TYT_GREEN, TYT_BLUE, TYT_VIOLET, TYT_VIOLET }; // by s6Badge_t (1.3.41: no ENC; 1.3.42: no KEY?)
+		s6Badge_t badge = s6SpdrBadge(s6ModeBadge(data->isDigital, data->isSpdr, data->encState), data->spdrBoth, data->spdrReceiving, data->spdrCallBoth);
 		const char *label = s6ModeBadgeText(badge);
 		int16_t width = (int16_t)((strlen(label) * CHAR_WIDTH) + 8);
 
@@ -423,47 +424,6 @@ static void drawStatusBar(const uiHomeScreenData_t *data)
 		ink(TYT_AMBER, TYT_BG);
 		displayPrintCore(x, STATUS_TEXT_Y, buffer, FONT_SIZE_1_BOLD, TEXT_ALIGN_LEFT, false);
 	}
-}
-
-// Prints one character of the biggest font at 3/4 of its size.
-// It is drawn at full size in the screen buffer, then reduced in place (3 pixels out of 4, the 4th one being merged with the
-// previous one to keep the thin strokes), which needs a free area of 16x32 pixels at (x, y).
-static void printReducedChar(int16_t x, int16_t y, char c)
-{
-	uint16_t fgColour, bgColour;
-	uint16_t *origin = (displayGetScreenBuffer() + (y * DISPLAY_SIZE_X) + x);
-	char text[2] = { c, 0 };
-
-	if ((x < 0) || ((x + CHAR_WIDTH_BIG) > DISPLAY_SIZE_X) || (y < 0) || ((y + FONT_SIZE_4_HEIGHT) > DISPLAY_SIZE_Y))
-	{
-		return;
-	}
-
-	displayGetForegroundAndBackgroundColours(&fgColour, &bgColour);
-
-	displayFillRect(x, y, CHAR_WIDTH_BIG, FONT_SIZE_4_HEIGHT, true);
-	displayPrintCore(x, y, text, FONT_SIZE_4, TEXT_ALIGN_LEFT, false);
-
-	// The source pixels are always after the destination ones: nothing is overwritten before being read
-	for (int16_t dy = 0; dy < CALLSIGN_CHAR_HEIGHT; dy++)
-	{
-		int16_t sy = ((dy * 4) / 3);
-		int16_t sy2 = (((dy % 3) == 2) ? (sy + 1) : sy);
-
-		for (int16_t dx = 0; dx < CALLSIGN_CHAR_WIDTH; dx++)
-		{
-			int16_t sx = ((dx * 4) / 3);
-			int16_t sx2 = (((dx % 3) == 2) ? (sx + 1) : sx);
-			bool isSet = ((origin[(sy * DISPLAY_SIZE_X) + sx] == fgColour) || (origin[(sy * DISPLAY_SIZE_X) + sx2] == fgColour) ||
-					(origin[(sy2 * DISPLAY_SIZE_X) + sx] == fgColour) || (origin[(sy2 * DISPLAY_SIZE_X) + sx2] == fgColour));
-
-			origin[(dy * DISPLAY_SIZE_X) + dx] = (isSet ? fgColour : bgColour);
-		}
-	}
-
-	// Remains of the full size character
-	displayFillRect((x + CALLSIGN_CHAR_WIDTH), y, (CHAR_WIDTH_BIG - CALLSIGN_CHAR_WIDTH), FONT_SIZE_4_HEIGHT, true);
-	displayFillRect(x, (y + CALLSIGN_CHAR_HEIGHT), CALLSIGN_CHAR_WIDTH, (FONT_SIZE_4_HEIGHT - CALLSIGN_CHAR_HEIGHT), true);
 }
 
 static int16_t signalX(int16_t dBm)
@@ -649,17 +609,6 @@ bool uiHomeScreenUpdateCooldown(int16_t permille)
 	return true;
 }
 
-void uiHomeScreenDrawSweepStrip(int16_t centreY, const char *centreText, const char *rightText)
-{
-	ink(TYT_TEXT, TYT_BG);
-	displayPrintCore(0, centreY, centreText, FONT_SIZE_3, TEXT_ALIGN_CENTER, false);
-	ink(TYT_GREEN, TYT_BG);
-	displayPrintCore(4, (DISPLAY_SIZE_Y - 12), "SWEEP", FONT_SIZE_1_BOLD, TEXT_ALIGN_LEFT, false);
-	ink(TYT_DIM, TYT_BG);
-	printRight((DISPLAY_SIZE_X - 4), (DISPLAY_SIZE_Y - 12), rightText, FONT_SIZE_1, CHAR_WIDTH);
-	displayThemeResetToDefault();
-}
-
 // S6 1.3.26: the card's right column, 4 characters of the small bold font wide, for the
 // channel's options. It fills from the bottom up, as the top bar fills from the left: the power on the frequency line,
 // SKIP above it. The name and the frequency are left aligned in the room left of it.
@@ -682,14 +631,19 @@ static void drawColumnLine(int16_t topY)
 	displayFillRect(COLUMN_X, topY, 1, ((CARD_Y + CARD_H - 6) - topY), false);
 }
 
-// Item index (0: the bottom one) of the column, centred in it
-static void drawColumnItem(int index, const char *text, uint32_t colour)
+// A text centred in the column; drawColumnItem: item index (0: the bottom one)
+static void drawColumnText(int16_t y, const char *text, uint32_t colour)
 {
 	int16_t width = (int16_t)(strlen(text) * CHAR_WIDTH);
 	int16_t x = ((COLUMN_X + 1) + ((((CARD_X + CARD_W - 2) - (COLUMN_X + 1)) - width) / 2));
 
 	ink(colour, TYT_CARD);
-	displayPrintCore(x, ((FREQ_Y + 7) - (index * COLUMN_STEP)), text, FONT_SIZE_1_BOLD, TEXT_ALIGN_LEFT, false);
+	displayPrintCore(x, y, text, FONT_SIZE_1_BOLD, TEXT_ALIGN_LEFT, false);
+}
+
+static void drawColumnItem(int index, const char *text, uint32_t colour)
+{
+	drawColumnText(((FREQ_Y + 7) - (index * COLUMN_STEP)), text, colour);
 }
 
 // Name (or the VFO's frequency) left aligned, in the biggest size which fits left of the column. The current colours
@@ -714,17 +668,11 @@ static int16_t drawBigNameLeft(int16_t y, const char *name, int16_t *drawnY)
 		return CHAR_WIDTH_BIG;
 	}
 
-	if ((len * CALLSIGN_CHAR_WIDTH) <= LEFT_ROOM)
+	if ((len * CHAR_WIDTH_REDUCED) <= LEFT_ROOM)
 	{
-		for (int16_t i = 0; i < len; i++)
-		{
-			if (buffer[i] != ' ')
-			{
-				printReducedChar((LEFT_X + (i * CALLSIGN_CHAR_WIDTH)), (y + 4), buffer[i]);
-			}
-		}
+		displayPrintCore(LEFT_X, (y + 4), buffer, FONT_SIZE_REDUCED, TEXT_ALIGN_LEFT, false);
 		*drawnY = (y + 4);
-		return CALLSIGN_CHAR_WIDTH;
+		return CHAR_WIDTH_REDUCED;
 	}
 
 	// S6 1.3.41: never cut. 10-13 characters one medium line; 14-16
@@ -757,6 +705,19 @@ static void drawColumnPower(const uiHomeScreenData_t *data)
 	snprintf(buffer, sizeof(buffer), "%s%s", ((data->telemetry.powerLevel != NULL) ? data->telemetry.powerLevel : ""),
 			((data->telemetry.powerUnit != NULL) ? data->telemetry.powerUnit : ""));
 	drawColumnItem(0, buffer, TYT_DIM);
+}
+
+// S6 1.5.1: the channel names a key that is not in the radio (or its key place is damaged): PTT will refuse
+static void drawColumnNoKey(const uiHomeScreenData_t *data)
+{
+	if (data->keyMissing && (data->isTransmitting == false))
+	{
+		// in two lines: the column is four characters wide. On the VFO card under the key icon's place.
+		int16_t y = (data->isVFO ? (VFO_KEY_Y + CARD_KEY_H + 3) : (CARD_KEY_Y + CARD_KEY_H + 3));
+
+		drawColumnText(y, "No", TYT_RED);
+		drawColumnText((y + 9), "Key", TYT_RED);
+	}
 }
 
 // S6 1.3.42: the key icon's place on the card drawn last, and what it shows
@@ -806,10 +767,8 @@ void uiHomeScreenDraw(const uiHomeScreenData_t *data)
 
 	drawStatusBar(data);
 
-	// The card, with an edge in the colour of the mode on its left (S6 1.3.25: green while the VFO scans)
-	ink((((data->isTransmitting == false) && data->isVFO &&
-			((data->vfoState == HOME_VFO_SCAN) || (data->vfoState == HOME_VFO_SCAN_LIMITS) || (data->vfoState == HOME_VFO_TONE_SCAN))) ?
-					TYT_GREEN : modeColour(data)), TYT_BG);
+	// The card, with an edge in the colour of the mode on its left (S6 1.5.2: while the VFO scans too)
+	ink(modeColour(data), TYT_BG);
 	fillRound(CARD_X, CARD_Y, CARD_W, CARD_H, CARD_R);
 	ink(TYT_CARD, TYT_BG);
 	fillRound((CARD_X + ACCENT_W), CARD_Y, (CARD_W - ACCENT_W), CARD_H, CARD_R);
@@ -940,7 +899,7 @@ void uiHomeScreenDraw(const uiHomeScreenData_t *data)
 			{
 				int16_t len = (int16_t)strlen(buffer);
 				int16_t pos = (data->vfoCursor + ((data->vfoCursor > 2) ? 1 : 0)); // the dot
-				int16_t charH = ((charW == CHAR_WIDTH_BIG) ? FONT_SIZE_4_HEIGHT : ((charW == CALLSIGN_CHAR_WIDTH) ? CALLSIGN_CHAR_HEIGHT : 16));
+				int16_t charH = ((charW == CHAR_WIDTH_BIG) ? FONT_SIZE_4_HEIGHT : ((charW == CHAR_WIDTH_REDUCED) ? FONT_SIZE_REDUCED_HEIGHT : 16));
 
 				if (pos < len)
 				{
@@ -970,6 +929,7 @@ void uiHomeScreenDraw(const uiHomeScreenData_t *data)
 		// The column, under the top line (which keeps the card's width): the VFO's power
 		drawColumnLine(CARD_Y + 16);
 		drawColumnPower(data);
+		drawColumnNoKey(data);
 	}
 	else
 	{
@@ -991,6 +951,7 @@ void uiHomeScreenDraw(const uiHomeScreenData_t *data)
 
 		drawColumnLine(CARD_Y + 6);
 		drawColumnPower(data);
+		drawColumnNoKey(data);
 		if (data->scanSkipped)
 		{
 			drawColumnItem(1, "SKIP", TYT_AMBER);

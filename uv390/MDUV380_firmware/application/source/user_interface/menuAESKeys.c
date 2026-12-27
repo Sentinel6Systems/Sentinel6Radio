@@ -32,8 +32,10 @@
 static struct
 {
 	bool     holding;     // Green is down
+	bool     failed;      // S6 1.5.1: "Wipe Failed" is on the screen
 	uint32_t holdStart;   // tick at which it went down
 	int8_t   shownSecs;   // countdown value on the screen (0 = "Hold Green", -1 = not drawn)
+	bool armed;          // Green has been up since the screen opened
 } s_aes DMR_AES_CCM;
 
 static void holdScreen(int secsLeft);
@@ -44,8 +46,10 @@ menuStatus_t menuAESKeys(uiEvent_t *ev, bool isFirstRun)
 	if (isFirstRun)
 	{
 		s_aes.holding = false;
+		s_aes.failed = false;
 		s_aes.holdStart = 0;
 		s_aes.shownSecs = -1;
+		s_aes.armed = false;
 
 		menuDataGlobal.currentItemIndex = 0;
 		menuDataGlobal.numItems = 1;
@@ -68,7 +72,7 @@ static void holdScreen(int secsLeft)
 	uint16_t fg, bg;
 
 	displayClearBuf();
-	// S6 1.3.29: the title in Wipe Radio's own colour (day red, night gold), as its line in Radio Setup
+	// S6 1.3.29: the title in Wipe Radio's own colour (spec 2.3: RED), as its line in Radio Setup
 	displayGetForegroundAndBackgroundColours(&fg, &bg);
 	displaySetForegroundAndBackgroundColours(displayConvertRGB888ToNative(menuWipeColour()), bg);
 	displayPrintCentered(16, "Wipe Radio?", FONT_SIZE_3);
@@ -90,6 +94,20 @@ static void holdScreen(int secsLeft)
 
 static void holdTick(uiEvent_t *ev)
 {
+	if (s_aes.failed)
+	{
+		if (ev->hasEvent && (ev->events & KEY_EVENT) && (KEYCHECK_SHORTUP(ev->keys, KEY_RED) || KEYCHECK_SHORTUP(ev->keys, KEY_GREEN)))
+		{
+			s_aes.failed = false;
+			menuSystemPopPreviousMenu();
+		}
+		else if (ev->hasEvent)
+		{
+			keyPressDoesNothing(ev); // S6 1.5.2
+		}
+		return;
+	}
+
 	bool greenDown = (keyboardRead() == KEY_GREEN); // Green alone; any other key with it does not count
 
 	if (ev->hasEvent && (ev->events & KEY_EVENT) && KEYCHECK_SHORTUP(ev->keys, KEY_RED))
@@ -98,16 +116,26 @@ static void holdTick(uiEvent_t *ev)
 		menuSystemPopPreviousMenu();
 		return;
 	}
+	if (ev->hasEvent && (ev->keys.key != KEY_GREEN))
+	{
+		keyPressDoesNothing(ev); // S6 1.5.2
+	}
 
 	if (greenDown == false)
 	{
 		// Let go before the end: nothing is wiped, the countdown starts again from 5.
 		s_aes.holding = false;
+		s_aes.armed = true;
 		if (s_aes.shownSecs != 0)
 		{
 			holdScreen(0);
 		}
 		return;
+	}
+
+	if (s_aes.armed == false)
+	{
+		return; // S6 1.5.2: Green still held from opening this screen: it must be let go first
 	}
 
 	if (s_aes.holding == false)
@@ -125,9 +153,14 @@ static void holdTick(uiEvent_t *ev)
 		displayRender();
 		s6WipeRequest(); // writes the mark and restarts the radio; the wipe runs at power-on
 
-		// Only reached if the mark could not be written: nothing was wiped.
+		// Only reached if the mark could not be written: nothing was wiped. "Wipe Failed" stays until Red or Green is pressed
 		s_aes.holding = false;
-		menuSystemPopPreviousMenu();
+		s_aes.failed = true;
+		displayClearBuf();
+		displayPrintCentered(48, "Wipe Failed", FONT_SIZE_3);
+		displayRender();
+		soundSetMelodyAlways(MELODY_ERROR_BEEP);
+		keyboardReset();
 		return;
 	}
 

@@ -31,6 +31,9 @@ void s6SpdrGateLastBurst(uint32_t now);    // TX_END_1: CALL -> LAST_BURST (any 
 // 1.3.63, TX_END_1 right after LastBurst, only when the position packet of the call is built: the terminator's key-up
 // and the packet's 3, all within S6_SPDR_GATE_LAST_MS + 3 x S6_SPDR_GATE_POS_STEP_MS of TX_END_1. Once per LAST_BURST.
 void s6SpdrGatePositionTickets(void);
+// 3200 in both time slots, right after LastBurst: the end mark in both slots, and with a location its 3 bursts and 3 more
+// end marks: 2 or 8 key-ups, one every 30 ms
+void s6SpdrGateBothTickets(bool location);
 void s6SpdrGateClose(void);                // -> CLOSED
 void s6SpdrGateEndTicket(void);            // LAST_BURST -> CLOSED (CALL stays): receive again, slot state reset
 // May the transmitter be keyed on an SPDR channel now? consume: a LAST_BURST key-up uses the ticket up.

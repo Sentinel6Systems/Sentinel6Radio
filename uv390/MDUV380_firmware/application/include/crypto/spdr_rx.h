@@ -7,7 +7,7 @@
  * The interrupt side (the HR-C6000's received-data interrupt) calls:
  *   spdr_rx_lc()      a CRC-valid LC with 00 53 40: the voice LC header (isHeader: a new call starts) or the embedded
  *                     LC (R65: held until the call's V0 is known).
- *   spdr_rx_pi()      a CRC-valid SPDR PI header (byte 1 = 53): V0 and the encrypted flags.
+ *   spdr_rx_pi()      a CRC-valid SPDR PI header (byte 1 = 53, 55 or 56: its mark): V0 and the encrypted flags.
  *   spdr_rx_burst()   the 27 voice bytes of burst A-F: error correction (protocol 4.1), the late-entry nibbles of places
  *                     45-48 (R52), and, once the call passed its checks, decryption at each frame's air place (R42).
  *   spdr_rx_end()     the terminator (R66): wipes the call.
@@ -166,6 +166,8 @@ typedef struct
 	uint32_t opensRefused, gridNudges;      // 1.3.39: M14, M13
 	uint32_t heldFits;                      // 1.3.40 (M16): fitting bursts kept silent after a muted one
 	uint32_t resumeKeptByLoss;              // 1.3.40 (M17): resume records kept when the call timer ended a call
+	bool haveBadV0;                         // 1.5.1: the last V0 whose flags byte was refused (rate, spare bits; public bytes)
+	uint8_t badV0[8];
 	uint32_t plays;                         // 1.3.39: calls that reached PLAY (the CALL card's redraw)
 
 	// 1.3.38 (M2): the call that ended by the 390 ms end (public bytes and its timing only, never a secret)
@@ -183,7 +185,7 @@ void spdr_rx_channel(spdrRx_t *rx, const uint8_t *key, uint32_t ownId, uint32_t 
 
 void spdr_rx_lc(spdrRx_t *rx, const uint8_t lc9[9], bool isHeader);
 // ms: the radio's ms clock when the block was received (1.3.38: the superframe count is by time, RX-C, RX-D)
-void spdr_rx_pi(spdrRx_t *rx, const uint8_t pi10[10], uint32_t ms);
+void spdr_rx_pi(spdrRx_t *rx, const uint8_t in10[10], uint32_t ms);
 // burst = 0 (A) ... 5 (F). Superframes lost whole still count in l (R42): the letter and the time give the superframe.
 void spdr_rx_burst(spdrRx_t *rx, int burst, const uint8_t in27[27], uint32_t ms);
 // M8: the terminator's LC; true when it ends the reception (the playing call's own LC, see spdr_rx.c)
@@ -196,6 +198,8 @@ void spdr_rx_end(spdrRx_t *rx);
 static inline bool spdr_rx_playing(const spdrRx_t *rx) { return (rx->state == SPDR_RX_PLAY); }
 // The decrypted IDs of the call being played (false while not playing)
 bool spdr_rx_ids(const spdrRx_t *rx, uint32_t *dst, uint32_t *src, bool *privateCall);
+// 1.5.1: the call that starts with this V0 was refused by its flags byte (an unknown rate, a spare bit)
+bool spdr_rx_refused_v0(const spdrRx_t *rx, const uint8_t v0[8]);
 void spdr_rx_wipe(void *p, size_t n); // 1.3.40: zeroes n bytes; never removed by the compiler
 // 1.3.63: R40 for the position packet's decrypted destination (the channel's contact, RX Group List or own ID)
 bool spdr_rx_destination_ok(const spdrRx_t *rx, uint32_t dst);

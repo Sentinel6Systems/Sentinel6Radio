@@ -31,6 +31,8 @@ void s6SpdrRxBurst(int burst, const uint8_t in27[27]);
 bool s6SpdrRxTerminator(const uint8_t lc9[9]); // true: the reception ended
 void s6SpdrRxEnd(void);
 bool s6SpdrRxPlaying(void);
+bool s6SpdrRxIsBoth(void);    // the call that plays is one at 3200 (functions/s6_spdr_both_rx.h)
+bool s6SpdrRxWantsBoth(void); // listen to both time slots: no call at another rate plays
 uint32_t s6SpdrRxCallNumber(void); // changes with each call that starts to play; 0 while none plays
 // S6 1.3.63: the SPDR position packet (protocol 9.3). The interrupt hands each data burst of an SPDR channel to
 // s6SpdrRxPosData(); s6SpdrRxPlay() (hrc6000Task) opens a whole packet (CRC-32, MAC, form, destination).
@@ -49,7 +51,11 @@ typedef struct
 	double   latDeg, lonDeg; // FIX only
 } s6SpdrCardView_t;
 bool s6SpdrCardGet(s6SpdrCardView_t *out); // false: no SPDR caller is shown now. Copies only.
+void s6SpdrCardForget(void);               // 1.5.1: the channel changed: the call and the card go
+void s6SpdrCardWaitRelease(void);          // 1.5.1: the radio transmits: a waiting packet goes to Last Heard only
+bool s6SpdrCardLoneTake(s6SpdrCardView_t *out); // 1.5.1: a caller for Last Heard only, once
 uint32_t s6SpdrCardNumber(void);           // changes with every change of what is shown; 0 while nothing is shown
+uint32_t s6SpdrCardCalls(void); // S6 1.5.1: another number: another call is shown
 void s6SpdrWipe(void *p, unsigned int n); // 1.3.40 (M18): zeroes the CALL card's texts (spdr_rx_wipe: not removable)
 void s6SpdrRxPlay(void);
 

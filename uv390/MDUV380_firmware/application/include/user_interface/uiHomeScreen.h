@@ -84,8 +84,11 @@ typedef struct
 	int16_t            scanCooldownPermille; // S6 1.3.21: the P1 cooldown bar, 0..1000 of the hold left (1.3.23: 1000 during a P1 call); -1 none
 	bool               tgOverridden;     // DMR: the talkgroup is not the one of the channel (manual override)
 	uint8_t            encState;         // DMR: 0 clear, 1 encrypted, 2 received call encrypted without a key
+	bool               keyMissing;       // S6 1.5.1: the channel shown names a key that is not in the radio: "No Key"
 	uint8_t            keyIcon;          // S6 1.3.42: s6KeyIcon_t, the confirmed key / crossed-out key / nothing
 	bool               isSpdr;           // S6 1.3.34: the channel shown is an SPDR channel (violet badge and edge)
+	bool               spdrBoth;         // S6 1.5.2: its SPDR Rate is 3200: the badge "SPDR+"
+	bool               spdrCallBoth;     // S6 1.5.2: the SPDR call heard now is at 3200
 	bool               spdrReceiving;    // S6 1.3.36: an SPDR call is playing on the channel shown (the green down arrow)
 	uint8_t            timeSlot;         // 1 or 2 (DMR)
 	uint8_t            colourCode;       // DMR
@@ -98,8 +101,6 @@ typedef struct
 	const char        *statusFlags;      // some letters for the status bar (R: reverse repeater, T: talkaround...), could be NULL
 	uint32_t           rxFrequency;      // in 10Hz units
 	uint32_t           txFrequency;
-	int8_t             hours;            // clock, negative to hide it
-	int8_t             minutes;
 	uint8_t            batteryPercentage;
 	uint16_t           txTimeSecs;       // while transmitting
 	uint16_t           totTotalSecs;     // 0: no timeout
@@ -126,13 +127,14 @@ typedef struct
 	uint32_t           callerId;
 	// S6 1.3.67: the two location lines in the CALL card (1.3.66: under it), in the small bold font; each could be NULL
 	const char        *callLine1Text;         // the caller's coordinates, or "Location Pending", "Caller: No Fix", "No Location"
-	const char        *callLine2Text;         // "12.4 km  47°T NE" or "My GPS: No Fix"
+	const char        *callLine2Text;         // "12.4 km  47°T NE" or "---  ---"
 } uiHomeScreenData_t;
 
 // Draws the whole screen in the screen buffer
 void uiHomeScreenDraw(const uiHomeScreenData_t *data);
 // S6 1.3.42: the key icon alone, in the place the last drawing of the card gave it; false if no card is drawn
 bool uiHomeScreenRedrawKeyIcon(uint8_t keyIcon);
+void uiHomeScreenDrawIcon(int16_t x, int16_t y, const char *const *rows); // S6 1.5.2
 uint8_t uiHomeScreenDrawnKeyIcon(void);
 // S6 1.3.21: redraws and shows the P1 cooldown bar alone, if its length changed (-1: none). True if it did.
 bool uiHomeScreenUpdateCooldown(int16_t permille);
@@ -144,9 +146,6 @@ void uiHomeScreenDrawSignal(int16_t rssidBm);
 void uiHomeScreenDrawMicBar(int barWidth);
 
 
-// S6 1.3.25: the sweep's texts under its graph, in the colours of the main screen: the centre frequency at centreY,
-// "SWEEP" and rightText on the bottom line
-void uiHomeScreenDrawSweepStrip(int16_t centreY, const char *centreText, const char *rightText);
 void uiHomeScreenDrawBattery(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t percentage);
 
 #endif // _OPENGD77_UIHOMESCREEN_H_

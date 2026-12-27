@@ -137,6 +137,11 @@
 #else
 #define NEG_M17 0
 #endif
+#if defined(SPDR_RX_NEG_RETIME)
+#define NEG_RETIME 1
+#else
+#define NEG_RETIME 0
+#endif
 #if defined(SPDR_RX_NEG_RESUME2S)
 #define RESUME_MS 2000U
 #else
@@ -400,8 +405,13 @@ static bool pairCheck(spdrRx_t *rx, const uint8_t v0[8], uint8_t flagsEnc, const
 	rx->pairChecks++;
 	spdr_p_inverse(rx->key, v0, c0);
 	spdr_lc_block(rx->key, c0, e);
-	ok = (spdr_flags_read((uint8_t)(flagsEnc ^ e[6]), &rate, &priv, &emerg) && spdr_lc_open(e, lc9, &dst, &src) &&
-			destinationOk(rx, dst));
+	ok = spdr_flags_read((uint8_t)(flagsEnc ^ e[6]), &rate, &priv, &emerg);
+	if (ok == false)
+	{
+		memcpy(rx->badV0, v0, 8); // 1.5.1: its position packet is not shown either
+		rx->haveBadV0 = true;
+	}
+	ok = (ok && spdr_lc_open(e, lc9, &dst, &src) && destinationOk(rx, dst));
 	wipe(c0, sizeof(c0));
 	wipe(e, sizeof(e));
 	return ok;
@@ -674,15 +684,37 @@ void spdr_rx_lc(spdrRx_t *rx, const uint8_t lc9[9], bool isHeader)
 	tryAll(rx);
 }
 
-void spdr_rx_pi(spdrRx_t *rx, const uint8_t pi10[10], uint32_t ms)
+// 1.5.2 (protocol 6.4): the same PI header again before the first voice burst: the latest one sets the time. It moves
+// only the time of its own candidate, and of the playing call when it is that call's own.
+static void retimePi(spdrRx_t *rx, const uint8_t pi10[10], uint32_t aMs)
 {
-	uint8_t v0[8];
-
-	if (spdr_pi_v0(pi10, v0) == false)
+	if (rx->lastBurst >= 0)
 	{
 		return;
 	}
-	wipe(v0, sizeof(v0)); // V0 is used from the candidate list (a stale or forged block is a pairing that fails)
+	for (unsigned i = 0; i < rx->numPi; i++)
+	{
+		if (memcmp(rx->candPi[i], pi10, 10) == 0)
+		{
+			rx->candPiMs[i] = aMs;
+		}
+	}
+	if ((rx->state == SPDR_RX_PLAY) && rx->havePi && (memcmp(rx->pi10, pi10, 10) == 0))
+	{
+		rx->gridMs = aMs;
+		rx->lastFitMs = aMs;
+	}
+}
+
+void spdr_rx_pi(spdrRx_t *rx, const uint8_t in10[10], uint32_t ms)
+{
+	uint8_t pi10[10]; // V0 is used from the candidate list (a stale or forged block is a pairing that fails)
+	uint32_t toVoiceMs = spdr_pi_unmark(in10, pi10);
+
+	if (toVoiceMs == 0U)
+	{
+		return;
+	}
 	if ((rx->state == SPDR_RX_REFUSED) && rx->refusedByFlags)
 	{
 		return;
@@ -694,12 +726,16 @@ void spdr_rx_pi(spdrRx_t *rx, const uint8_t pi10[10], uint32_t ms)
 	}
 	if (inList(&rx->candPi[0][0], rx->numPi, 10U, pi10, 10U))
 	{
+		if (NEG_RETIME == 0)
+		{
+			retimePi(rx, pi10, ms + toVoiceMs);
+		}
 		return; // the same PI header again (or the chip's stale page)
 	}
-	addPi(rx, pi10, ms + 60U); // RX-C: burst A of this call's superframe 0 comes 60 ms after its PI header
+	addPi(rx, pi10, ms + toVoiceMs); // RX-C: burst A of this call's superframe 0 comes that long after its PI header
 	if (NEG_PIPLAY && (rx->state == SPDR_RX_PLAY))
 	{
-		rx->gridMs = ms + 60U; // 1.3.37-like: any PI header restarts the playing call's count
+		rx->gridMs = ms + toVoiceMs; // 1.3.37-like: any PI header restarts the playing call's count
 		rx->lOff = 0;
 		rx->sfStarted = false;
 		rx->lastBurst = -1;
@@ -1189,6 +1225,11 @@ bool spdr_rx_ids(const spdrRx_t *rx, uint32_t *dst, uint32_t *src, bool *private
 	*src = rx->src;
 	*privateCall = rx->privateCall;
 	return true;
+}
+
+bool spdr_rx_refused_v0(const spdrRx_t *rx, const uint8_t v0[8])
+{
+	return (rx->haveBadV0 && (memcmp(rx->badV0, v0, 8) == 0));
 }
 
 bool spdr_rx_take(spdrRx_t *rx, spdrRxFrame_t *out)

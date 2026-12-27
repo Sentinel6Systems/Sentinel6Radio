@@ -16,12 +16,20 @@ typedef struct
 	bool released;       // PTT was let go during this transmission (the TX screen ignores it from then on)
 	bool pressedAgain;   // and pressed again, still held
 	bool pending;        // the TX screen has closed with it held: key up again
+	bool spent;          // S6 1.5.1: it has closed with PTT held all the time: that press sends nothing any more
+	bool asked;          // S6 1.5.1: the main loop opens the TX screen for a PTT press
 } s6PttRekey_t;
 
 void s6PttRekeyTxStart(s6PttRekey_t *r);                // the TX screen opens
 bool s6PttRekeyTxTick(s6PttRekey_t *r, bool pttDown);   // every TX screen tick: true = PTT ignored this tick
 void s6PttRekeyTxEnded(s6PttRekey_t *r);                // the TX screen closes
 bool s6PttRekeyTake(s6PttRekey_t *r, bool pttDown);     // main loop: true once = key up as for a new press
+// S6 1.5.1: main loop, every round: true = this PTT has had its transmission or refusal; it counts as let go until it is
+void s6PttSpend(s6PttRekey_t *r); // this press is used up: refused, or it only stopped a scan
+bool s6PttSpentTick(s6PttRekey_t *r, bool pttDown);
+// S6 1.5.1: the TX screen sends only when the main loop opened it for a PTT press
+void s6PttKeyUpAsk(s6PttRekey_t *r);
+bool s6PttKeyUpTake(s6PttRekey_t *r);
 
 
 /*
@@ -31,6 +39,7 @@ bool s6PttRekeyTake(s6PttRekey_t *r, bool pttDown);     // main loop: true once 
  */
 #define S6_PTT_DENY_MIN_MS    450U
 #define S6_PTT_DENY_NOTE_MS   30000U
+#define S6_PTT_DENY_AGAIN_MS  100U    // S6 1.5.1: another tone took the note's place: it comes back after it
 
 typedef enum { S6_PTT_TONE_NONE = 0, S6_PTT_TONE_START, S6_PTT_TONE_STOP } s6PttTone_t;
 
@@ -42,7 +51,8 @@ typedef struct
 } s6PttDeny_t;
 
 void s6PttDenyRefused(s6PttDeny_t *d, uint32_t now);                     // a PTT press was refused
-s6PttTone_t s6PttDenyTick(s6PttDeny_t *d, uint32_t now, bool pttDown);   // every main loop tick
+// every main loop tick; silent: no tone sounds now
+s6PttTone_t s6PttDenyTick(s6PttDeny_t *d, uint32_t now, bool pttDown, bool silent);
 bool s6PttDenyIsSounding(const s6PttDeny_t *d);                         // the note has started and not stopped
 
 // S6 1.3.26: a PTT refused because the channel is busy (Admit Criteria) keeps watching while it

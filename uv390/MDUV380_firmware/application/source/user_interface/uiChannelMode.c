@@ -44,14 +44,6 @@
 #include "functions/s6_spdr_channel.h"
 #endif
 
-// Phantom: VFO sweep entry points
-extern void uiVFOModeLoadChannelData(void);
-extern void sweepScanInit(void);
-
-bool phantomSweepFromChannel = false;
-CodeplugChannel_t phantomSavedVfo;
-Channel_t phantomSavedVfoNum;
-
 #if defined(HAS_COLOURS)
 #define NAME_BUFFER_LEN   25
 #else
@@ -196,6 +188,10 @@ static menuStatus_t uiChannelModeFirstRun(void)
 		// GD77S speech can be triggered in main(), so let it ends
 #endif
 
+		if (nonVolatileSettings.initialMenuNumber == UI_VFO_MODE)
+		{
+			channelGroupLeaveVfo(); // S6 1.5.2: the group chosen in the VFO is the VFO's only
+		}
 		settingsSet(nonVolatileSettings.initialMenuNumber, (uint8_t) UI_CHANNEL_MODE);// This menu.
 		uiDataGlobal.Scan.refreshOnEveryStep = false;
 
@@ -287,7 +283,6 @@ static bool s6ChannelHasZoneSkip(int16_t ch); // S6 1.3.26; S6 1.3.30: also the 
 static void channelSquelchTrack(uiEvent_t *ev);
 static bool channelStepSelected(bool up);
 static void channelZoneStep(bool up);
-static void channelTalkgroupStep(bool up);
 static void channelSquelchStep(bool up);
 static bool tytUpDownKeys(uiEvent_t *ev);
 
@@ -410,7 +405,7 @@ static menuStatus_t uiChannelModeScreen(uiEvent_t *ev, bool isFirstRun)
 #else
 							displayClearRows(0, 2, false);
 #endif
-							uiUtilityRenderHeader(false, ((ev->buttons & BUTTON_SK1) == BUTTON_SK1));
+							uiUtilityRenderHeader(((ev->buttons & BUTTON_SK1) == BUTTON_SK1));
 						}
 						else
 						{
@@ -530,7 +525,6 @@ static menuStatus_t uiChannelModeScreen(uiEvent_t *ev, bool isFirstRun)
 
 void uiChannelModeLoadChannelData(bool useChannelDataInMemory)
 {
-	bool rxGroupValid = true;
 	int previousSelectedChannelNumber = uiDataGlobal.currentSelectedChannelNumber;
 
 	// S6 1.3.28: a power change not yet written (SK2 still held) goes to the channel it was made on, before another loads
@@ -540,6 +534,8 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory)
 	}
 
 	uiDataGlobal.currentSelectedChannelNumber = codeplugGetLastUsedChannelNumberInCurrentZone();
+	// S6 1.5.2: the channel calls its own Contact; only a private call accepted on it stays (functions/s6_channel_group.h)
+	channelGroupLoad(uiDataGlobal.currentSelectedChannelNumber);
 
 	if (!useChannelDataInMemory)
 	{
@@ -627,8 +623,7 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory)
 
 		if (currentChannelData->rxGroupList != lastLoadedRxGroup)
 		{
-			rxGroupValid = codeplugRxGroupGetDataForIndex(currentChannelData->rxGroupList, &currentRxGroupData);
-			if (rxGroupValid)
+			if (codeplugRxGroupGetDataForIndex(currentChannelData->rxGroupList, &currentRxGroupData))
 			{
 				lastLoadedRxGroup = currentChannelData->rxGroupList;
 			}
@@ -638,22 +633,8 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory)
 			}
 		}
 
-		// Current contact index is out of group list bounds, select first contact
-		if (rxGroupValid && (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] > (currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup - 1)))
-		{
-			settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], 0);
-			menuChannelExitStatus |= (MENU_STATUS_LIST_TYPE | MENU_STATUS_FORCE_FIRST);
-		}
-
-		// Check if this channel has an Rx Group
-		if (rxGroupValid && nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] < currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup)
-		{
-			codeplugContactGetDataForIndex(currentRxGroupData.contacts[nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE]], &currentContactData);
-		}
-		else
-		{
-			codeplugContactGetDataForIndex(currentChannelData->contact, &currentContactData);
-		}
+		// S6 1.5.2: PTT calls the channel's Contact; the RX Group List only decides what is heard
+		codeplugContactGetDataForIndex(currentChannelData->contact, &currentContactData);
 
 		trxUpdateTsForCurrentChannelWithSpecifiedContact(&currentContactData);
 
@@ -689,7 +670,7 @@ void uiChannelModeUpdateScreen(int txTimeSecs)
 	if ((trxGetMode() == RADIO_MODE_DIGITAL) && (HRC6000GetReceivedTgOrPcId() == 0) &&
 			((uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA) || (uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA_UPDATE)))
 	{
-		uiUtilityRedrawHeaderOnly(false, false);
+		uiUtilityRedrawHeaderOnly(false);
 		return;
 	}
 
@@ -800,65 +781,6 @@ static void handleEvent(uiEvent_t *ev)
 		return;
 	}
 
-	if (ev->events & BUTTON_EVENT)
-	{
-
-
-		uint32_t tg = (LinkHead->talkGroupOrPcId & 0xFFFFFF);
-
-		// If Blue button is pressed during reception it sets the Tx TG to the incoming TG
-		if (uiDataGlobal.isDisplayingQSOData && BUTTONCHECK_SHORTUP(ev, BUTTON_SK2) && (trxGetMode() == RADIO_MODE_DIGITAL) &&
-				((trxTalkGroupOrPcId != tg) ||
-						((dmrMonitorCapturedTS != -1) && (dmrMonitorCapturedTS != trxGetDMRTimeSlot())) ||
-						(trxGetDMRColourCode() != currentChannelData->txColor)))
-		{
-			lastHeardClearLastID();
-
-			// Set TS to overriden TS
-			if ((dmrMonitorCapturedTS != -1) && (dmrMonitorCapturedTS != trxGetDMRTimeSlot()))
-			{
-				trxSetDMRTimeSlot(dmrMonitorCapturedTS, false);
-				tsSetManualOverride(CHANNEL_CHANNEL, (dmrMonitorCapturedTS + 1));
-			}
-
-			if (trxTalkGroupOrPcId != tg)
-			{
-				trxTalkGroupOrPcId = tg;
-				settingsSet(nonVolatileSettings.overrideTG, trxTalkGroupOrPcId);
-			}
-
-			currentChannelData->txColor = trxGetDMRColourCode();// Set the CC to the current CC, which may have been determined by the CC finding algorithm in C6000.c
-
-
-			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-			uiChannelModeUpdateScreen(0);
-			uiDataGlobal.displayQSOState = QSO_DISPLAY_CALLER_DATA_UPDATE;
-			soundSetMelody(MELODY_ACK_BEEP);
-			return;
-		}
-
-		// S6 1.3.23: SK1 held no longer shows the channel details (they were drawn on the classic screen only)
-
-#if !defined(PLATFORM_RD5R)
-		if (BUTTONCHECK_SHORTUP(ev, BUTTON_ORANGE) && (BUTTONCHECK_DOWN(ev, BUTTON_SK1) == 0))
-		{
-			if (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0) // S6 1.3.24: SK2 held did a voice prompt
-			{
-				// Quick Menu
-				// S6 1.3.42: the Quick Menu is gone (refused since 1.3.17)
-
-				// Trick to beep (AudioAssist), since ORANGE button doesn't produce any beep event
-				ev->keys.event |= KEY_MOD_UP;
-				ev->keys.key = 127;
-				menuChannelExitStatus |= (MENU_STATUS_LIST_TYPE | MENU_STATUS_FORCE_FIRST);
-				// End Trick
-			}
-
-			return;
-		}
-#endif
-	}
-
 	if (ev->events & KEY_EVENT)
 	{
 #if defined(PLATFORM_MD9600)
@@ -895,7 +817,7 @@ static void handleEvent(uiEvent_t *ev)
 					}
 					else
 					{
-						soundSetMelody(MELODY_ERROR_BEEP);
+						keyToneInstead(MELODY_ERROR_BEEP);
 					}
 				}
 				else
@@ -907,7 +829,7 @@ static void handleEvent(uiEvent_t *ev)
 					}
 					else
 					{
-						soundSetMelody(MELODY_ERROR_BEEP);
+						keyToneInstead(MELODY_ERROR_BEEP);
 					}
 
 				}
@@ -915,9 +837,9 @@ static void handleEvent(uiEvent_t *ev)
 				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 				uiChannelModeUpdateScreen(0);
 			}
-			else if (BUTTONCHECK_DOWN(ev, BUTTON_SK2))
+			else if (BUTTONCHECK_DOWN(ev, BUTTON_SK1) || BUTTONCHECK_DOWN(ev, BUTTON_SK2))
 			{
-				// S6 1.3.42: the channel details are gone (refused since 1.3.17)
+				keyPressDoesNothing(ev); // S6 1.5.2: neither has a function with Green
 			}
 			else
 			{
@@ -927,15 +849,7 @@ static void handleEvent(uiEvent_t *ev)
 		}
 		else if (KEYCHECK_SHORTUP(ev->keys, KEY_HASH))
 		{
-			if (BUTTONCHECK_DOWN(ev, BUTTON_SK2))
-			{
-				// Assignment for SK2 + #
-				menuSystemPushNewMenu(MENU_CONTACT_QUICKLIST);
-			}
-			else
-			{
-				menuChannelExitStatus |= MENU_STATUS_ERROR; // S6 1.3.24: # alone opened the keypad entry of a TG or ID, which is gone
-			}
+			menuChannelExitStatus |= MENU_STATUS_ERROR; // S6 1.5.2: no group is chosen on a programmed channel, with SK2 held neither
 			return;
 		}
 		else if (KEYCHECK_LONGDOWN(ev->keys, KEY_RED) && (KEYCHECK_LONGDOWN_REPEAT(ev->keys, KEY_RED) == false) && BUTTONCHECK_DOWN(ev, BUTTON_SK1))
@@ -950,12 +864,12 @@ static void handleEvent(uiEvent_t *ev)
 				uiChannelModeOrVFOModeThemeDaytimeChange(true, true);
 				return;
 			}
-			else if (BUTTONCHECK_DOWN(ev, BUTTON_SK2) && (uiDataGlobal.tgBeforePcMode != 0))
+			else if (BUTTONCHECK_DOWN(ev, BUTTON_SK2) && (nonVolatileSettings.overrideTG != 0))
 			{
-				settingsSet(nonVolatileSettings.overrideTG, uiDataGlobal.tgBeforePcMode);
-				menuPrivateCallClear();
-
+				// S6 1.5.2: the accepted private call ends: the channel's Contact and time slot
+				channelGroupLoad(0);
 				updateTrxID();
+				trxSetDMRTimeSlot(trxGetDMRTimeSlot(), true);
 				uiDataGlobal.displayQSOState= QSO_DISPLAY_DEFAULT_SCREEN;// Force redraw
 				uiChannelModeUpdateScreen(0);
 				return;// The event has been handled
@@ -971,6 +885,7 @@ static void handleEvent(uiEvent_t *ev)
 			else
 			{
 				// S6 1.3.17: the VFO is opened from the menu (Radio > VFO), not with this key
+				keyPressDoesNothing(ev);
 				return;
 			}
 		}
@@ -1016,7 +931,7 @@ static void handleEvent(uiEvent_t *ev)
 #if defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380)
 			if (increasePowerLevel(true))
 			{
-				uiUtilityRedrawHeaderOnly(false, false);
+				uiUtilityRedrawHeaderOnly(false);
 				tytChannelPowerIsDirty = true; // S6 1.3.28: saved once, when SK2 is released (tytButtonsHandleSideButtons), not per press
 			}
 #else
@@ -1024,38 +939,30 @@ static void handleEvent(uiEvent_t *ev)
 			{
 				if (increasePowerLevel(true))
 				{
-					uiUtilityRedrawHeaderOnly(false, false);
+					uiUtilityRedrawHeaderOnly(false);
 				}
 			}
 #endif
 		}
 		else if (KEYCHECK_SHORTUP(ev->keys, KEY_INCREASE)) // set as KEY_RIGHT on some platforms
 		{
-			// S6 1.3.19: with Up/Down Short Press set to Talkgroup / Squelch (tytUpDownKeys()), and SK2 + Up: TX power
+			// SK2 + Up: TX power (without SK2: tytUpDownKeys())
 			if (BUTTONCHECK_DOWN(ev, BUTTON_SK2))
 			{
 				if (increasePowerLevel(false))
 				{
-					uiUtilityRedrawHeaderOnly(false, false);
+					uiUtilityRedrawHeaderOnly(false);
 					tytChannelPowerIsDirty = true; // S6 1.3.28: saved once, when SK2 is released (tytButtonsHandleSideButtons), not per press
 				}
 			}
-			else if (trxGetMode() == RADIO_MODE_DIGITAL)
-			{
-				channelTalkgroupStep(true);
-			}
-			else
-			{
-				channelSquelchStep(true);
-			}
 		}
-		else if (KEYCHECK_SHORTUP(ev->keys, KEY_DECREASE)) // set as KEY_LEFT on some platforms
+		else if (KEYCHECK_SHORTUP(ev->keys, KEY_DECREASE) || (KEYCHECK_LONGDOWN(ev->keys, KEY_DECREASE) && BUTTONCHECK_DOWN(ev, BUTTON_SK2))) // S6 1.5.2: a held key steps once too, as Up
 		{
 			if (BUTTONCHECK_DOWN(ev, BUTTON_SK2))
 			{
 				if (decreasePowerLevel())
 				{
-					uiUtilityRedrawHeaderOnly(false, false);
+					uiUtilityRedrawHeaderOnly(false);
 					tytChannelPowerIsDirty = true; // S6 1.3.28: saved once, when SK2 is released (tytButtonsHandleSideButtons), not per press
 				}
 
@@ -1063,14 +970,6 @@ static void handleEvent(uiEvent_t *ev)
 				{
 					menuChannelExitStatus |= (MENU_STATUS_LIST_TYPE | MENU_STATUS_FORCE_FIRST);
 				}
-			}
-			else if (trxGetMode() == RADIO_MODE_DIGITAL)
-			{
-				channelTalkgroupStep(false);
-			}
-			else
-			{
-				channelSquelchStep(false);
 			}
 		}
 		else if (KEYCHECK_SHORTUP(ev->keys, KEY_STAR) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0) && s6TakeBackShownChannel())
@@ -1114,13 +1013,8 @@ static void handleEvent(uiEvent_t *ev)
 				{
 					uint8_t bw25k = codeplugChannelSetFlag(currentChannelData, CHANNEL_FLAG_BW_25K, !(codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_BW_25K)));
 
-					if (bw25k)
-					{
-						nextKeyBeepMelody = (int16_t *)MELODY_KEY_BEEP_FIRST_ITEM;
-					}
-
+					nextKeyBeepMelody = (int16_t *)(bw25k ? MELODY_KEY_BEEP_FIRST_ITEM : MELODY_BEEP_LOW_SHORT); // S6 1.5.2: spec 5, Switched on / off
 					trxSetModeAndBandwidth(RADIO_MODE_ANALOG, (bw25k != 0));
-					soundSetMelody(MELODY_NACK_BEEP);
 					headerRowIsDirty = true;
 					uiDataGlobal.displayQSOState = uiDataGlobal.displayQSOStatePrev;
 					uiChannelModeUpdateScreen(0);
@@ -1136,53 +1030,6 @@ static void handleEvent(uiEvent_t *ev)
 			{
 				tytButtonsRun(tytButtonsGet((ev->keys.key == KEY_STAR) ? TYT_BTN_STAR_LONG : TYT_BTN_HASH_LONG));
 			}
-			return;
-		}
-		else if (false && KEYCHECK_LONGDOWN(ev->keys, KEY_STAR) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == 0))
-		{
-			if (trxGetMode() == RADIO_MODE_DIGITAL)
-			{
-				tsSetManualOverride(CHANNEL_CHANNEL, TS_NO_OVERRIDE);
-				tsSetContactHasBeenOverriden(CHANNEL_CHANNEL, false);
-
-				if ((currentRxGroupData.name[0] != 0) && (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] < currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup))
-				{
-					codeplugContactGetDataForIndex(currentRxGroupData.contacts[nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE]], &currentContactData);
-				}
-				else
-				{
-					codeplugContactGetDataForIndex(currentChannelData->contact, &currentContactData);
-				}
-
-				trxUpdateTsForCurrentChannelWithSpecifiedContact(&currentContactData);
-
-				lastHeardClearLastID();
-				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-				uiChannelModeUpdateScreen(0);
-			}
-		}
-		else if (false && KEYCHECK_LONGDOWN(ev->keys, KEY_HASH) && (KEYCHECK_LONGDOWN_REPEAT(ev->keys, KEY_HASH) == false)) // TYT project: gone
-		{
-			// Phantom: open the spectrum for the selected channel, keeping the VFO
-			// so it can be restored when the sweep exits.
-			phantomSavedVfoNum = (Channel_t)nonVolatileSettings.currentVFONumber;
-			phantomSavedVfo = settingsVFOChannel[phantomSavedVfoNum]; // live in-memory VFO
-			CodeplugChannel_t phantomVfo = phantomSavedVfo;
-			phantomVfo.rxFreq = channelScreenChannelData.rxFreq;
-			phantomVfo.txFreq = channelScreenChannelData.txFreq;
-			settingsVFOChannel[nonVolatileSettings.currentVFONumber].rxFreq = channelScreenChannelData.rxFreq;
-			settingsVFOChannel[nonVolatileSettings.currentVFONumber].txFreq = channelScreenChannelData.txFreq;
-			codeplugSetVFO_ChannelData(&phantomVfo, phantomSavedVfoNum);
-			phantomSweepFromChannel = true;
-
-			soundSetMelody(MELODY_KEY_LONG_BEEP);
-			nextKeyBeepMelody = NULL;
-			ev->keys.event &= ~(KEY_MOD_LONG | KEY_MOD_DOWN | KEY_MOD_PRESS | KEY_MOD_UP);
-			ev->keys.key = 0;
-
-			menuSystemSetCurrentMenu(UI_VFO_MODE);
-			uiVFOModeLoadChannelData();
-			sweepScanInit();
 			return;
 		}
 		else if (false && KEYCHECK_LONGDOWN(ev->keys, KEY_HASH) && (KEYCHECK_LONGDOWN_REPEAT(ev->keys, KEY_HASH) == false)) // TYT project: Reverse is gone
@@ -1260,33 +1107,6 @@ static void handleEvent(uiEvent_t *ev)
 #endif
 			}
 		}
-		else if (false && KEYCHECK_LONGDOWN(ev->keys, KEY_0) && (KEYCHECK_LONGDOWN_REPEAT(ev->keys, KEY_0) == false)) // TYT project: Mute is gone
-		{
-			char buf[SCREEN_LINE_BUFFER_SIZE];
-			bool muted = audioAmpIsMuted();
-
-			// Clear entered numbers
-			if (directChannelNumber != 0)
-			{
-				directChannelNumber = 0;
-				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-				uiChannelModeUpdateScreen(0);
-			}
-
-			audioAmpMute(!muted);
-
-			snprintf(buf, SCREEN_LINE_BUFFER_SIZE, "%s: %s", currentLanguage->mute, (muted ? currentLanguage->no : currentLanguage->yes));
-			uiNotificationShow(NOTIFICATION_TYPE_MESSAGE, NOTIFICATION_ID_MESSAGE, 1000U, buf, true);
-
-			if (muted)
-			{
-				soundSetMelody(MELODY_KEY_BEEP_FIRST_ITEM);
-				nextKeyBeepMelody = NULL;
-				ev->keys.event &= ~(KEY_MOD_LONG | KEY_MOD_DOWN | KEY_MOD_PRESS | KEY_MOD_UP);
-				ev->keys.key = 0;
-
-			}
-		}
 		else if (false && KEYCHECK_LONGDOWN(ev->keys, KEY_8) && (KEYCHECK_LONGDOWN_REPEAT(ev->keys, KEY_8) == false)) // TYT project: bearing to the channel is gone
 		{
 			// Clear entered numbers
@@ -1313,34 +1133,24 @@ static void handleEvent(uiEvent_t *ev)
 		}
 		else
 		{
-			int keyval = menuGetKeypadKeyValue(ev, true);
+			// S6 1.5.2 (spec 5.1 no. 8a): a digit shows when it goes down; a number past the end is refused when it is let go
+			bool isDigit = ((ev->keys.key >= '0') && (ev->keys.key <= '9'));
+			int lastNumber = (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone) ? CODEPLUG_CONTACTS_MAX : currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone);
 
-			if ((keyval < 10) && BUTTONCHECK_DOWN(ev, BUTTON_SK1) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2) == false))
+			if ((isDigit == false) || BUTTONCHECK_DOWN(ev, BUTTON_SK1) || BUTTONCHECK_DOWN(ev, BUTTON_SK2))
 			{
-				// S6 1.3.24: SK1 + 1 and SK1 + 2 were the APRS keys; SK1 + a digit does nothing
+				keyPressDoesNothing(ev); // an empty Quick Key too
 			}
-			else if ((keyval < 10) && (!BUTTONCHECK_DOWN(ev, BUTTON_SK2)))
+			else if (KEYCHECK_PRESS_NUMBER(ev->keys))
 			{
-				directChannelNumber = (directChannelNumber * 10) + keyval;
-				if (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone))
-				{
-					// All Channels virtual zone
-					if(directChannelNumber > CODEPLUG_CONTACTS_MAX)
-					{
-						directChannelNumber = 0;
-						soundSetMelody(MELODY_ERROR_BEEP);
-					}
-				}
-				else
-				{
-					if(directChannelNumber > currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone)
-					{
-						directChannelNumber = 0;
-						soundSetMelody(MELODY_ERROR_BEEP);
-					}
-				}
-
-
+				directChannelNumber = (directChannelNumber * 10) + (ev->keys.key - '0');
+				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+				uiChannelModeUpdateScreen(0);
+			}
+			else if ((ev->keys.event & KEY_MOD_UP) && (directChannelNumber > lastNumber))
+			{
+				directChannelNumber = 0;
+				keyToneInstead(MELODY_ERROR_BEEP);
 				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
 				uiChannelModeUpdateScreen(0);
 			}
@@ -1352,6 +1162,7 @@ static void handleEvent(uiEvent_t *ev)
 #if ! defined(PLATFORM_GD77S)
 static void selectPrevNextZone(bool nextZone)
 {
+	channelGroupLoad(0); // S6 1.5.2: an accepted private call ends, also when the next zone is on the same channel
 	// TYT project: the special 'All Channels' zone (the last one) is not offered, unless the codeplug has no zone at all
 	int numZones = ((codeplugZonesGetCount() > 1) ? (codeplugZonesGetCount() - 1) : 1);
 
@@ -1491,10 +1302,18 @@ static void tytButtonsRun(uint8_t function)
 		default:
 			if (tytButtonsRunShared(function) == false)
 			{
-				tytButtonsPressDoesNothing(true); // S6 1.3.26: Unassigned (no other beeps); only * and # come here
+				tytFunctionDoesNothing();
 			}
 			break;
 	}
+}
+
+// The error tone of a function that does nothing now. Key Beep Off silences it for * and #, not for a side button
+static bool sideButtonRuns = false;
+
+void tytFunctionDoesNothing(void)
+{
+	tytButtonsPressDoesNothing(sideButtonRuns == false);
 }
 
 // S6 1.3.26:
@@ -1521,6 +1340,7 @@ bool tytButtonsRunShared(uint8_t function)
 			else
 			{
 				tytButtonsNotify("Talkaround", "N/A");
+				tytFunctionDoesNothing(); // S6 1.5.2 (spec 2.8)
 			}
 			break;
 
@@ -1535,21 +1355,16 @@ bool tytButtonsRunShared(uint8_t function)
 			break;
 
 		case TYT_FN_DISPLAY_MODE:
-			{
-				bool night = (DAYTIME_CURRENT != NIGHT);
-
-				uiDataGlobal.daytimeOverridden = (night ? NIGHT : DAY);
-				settingsSetOptionBit(BIT_AUTO_NIGHT, false);
-				settingsSetOptionBit(BIT_AUTO_NIGHT_OVERRIDE, true);
-				settingsSetOptionBit(BIT_AUTO_NIGHT_DAYTIME, night);
-				displayThemeResetToDefault();
-				displayLightTrigger(true);
-				tytButtonsRedraw();
-			}
+			uiChannelModeOrVFOModeThemeDaytimeChange(true, (menuSystemGetCurrentMenuNumber() == UI_CHANNEL_MODE)); // S6 1.5.2: with its box
+			headerRowIsDirty = true;
 			break;
 
 		case TYT_FN_GPS:
 #if defined(HAS_GPS)
+			if (GPS_IS_FITTED() == false)
+			{
+				return false; // S6 1.5.2: no receiver
+			}
 			if (SETTINGS_GPS_MODE_GET(nonVolatileSettings) == GPS_MODE_OFF)
 			{
 				gpsOn();
@@ -1564,6 +1379,9 @@ bool tytButtonsRunShared(uint8_t function)
 			}
 			tytButtonsRedraw();
 #endif
+			break;
+
+		case TYT_FN_BACKLIGHT: // S6 1.5.2: the main loop has done it already, on every screen (backlightButtonActs())
 			break;
 
 		default: // Unassigned, Monitor, VOX (S6 1.3.24: VOX is gone)
@@ -1617,7 +1435,9 @@ bool tytButtonsHandleSideButtons(uiEvent_t *ev, void (*run)(uint8_t function))
 			{
 				if (fnShort != TYT_FN_UNASSIGNED)
 				{
+					sideButtonRuns = true;
 					run(fnShort);
+					sideButtonRuns = false;
 				}
 				else
 				{
@@ -1634,7 +1454,9 @@ bool tytButtonsHandleSideButtons(uiEvent_t *ev, void (*run)(uint8_t function))
 			{
 				if (fnLong != TYT_FN_UNASSIGNED)
 				{
+					sideButtonRuns = true;
 					run(fnLong);
+					sideButtonRuns = false;
 				}
 				else
 				{
@@ -1648,7 +1470,9 @@ bool tytButtonsHandleSideButtons(uiEvent_t *ev, void (*run)(uint8_t function))
 		{
 			if (longSeen[b] && (used[b] == false) && hasKnob && (fnLong != TYT_FN_UNASSIGNED) && (fnLong != TYT_FN_MONITOR) && (keypadLocked == false))
 			{
+				sideButtonRuns = true;
 				run(fnLong);
+				sideButtonRuns = false;
 				handled = true;
 			}
 		}
@@ -1671,6 +1495,7 @@ static bool tytButtonsHandleKnob(uiEvent_t *ev, bool up)
 
 	if (BUTTONCHECK_DOWN(ev, BUTTON_SK1) && BUTTONCHECK_DOWN(ev, BUTTON_SK2))
 	{
+		tytButtonsPressDoesNothing(true);
 		return true; // both held: nothing
 	}
 	else if (BUTTONCHECK_DOWN(ev, BUTTON_SK1))
@@ -1690,17 +1515,6 @@ static bool tytButtonsHandleKnob(uiEvent_t *ev, bool up)
 	{
 		case TYT_KNOB_ZONE:
 			channelZoneStep(up);
-			return true;
-
-		case TYT_KNOB_TALKGROUP: // S6 1.3.19: DMR channels; nothing on an FM channel
-			if (currentChannelData->chMode == RADIO_MODE_DIGITAL)
-			{
-				channelTalkgroupStep(up);
-			}
-			else
-			{
-				nextKeyBeepMelody = (int16_t *)MELODY_ERROR_BEEP; // S6 1.3.21: a press that does nothing here
-			}
 			return true;
 
 		case TYT_KNOB_TX_POWER:
@@ -2461,7 +2275,6 @@ static uint32_t s6SettleMs;
 static uint32_t s6BlinkAt;
 static bool s6BlinkOn;
 static s6ScanIcon_t s6LastIcon;
-static int16_t s6SavedGroupIndex;           // the selected channel's talkgroup choice, which a look must not change
 static CodeplugChannel_t s6CacheData;       // one channel record read for the scan
 #define S6_SCAN_NO_ZONE (-1000)
 static int s6KeptZone = S6_SCAN_NO_ZONE;    // S6 1.3.19: the left-out channels of a paused scan, kept for its zone
@@ -2511,15 +2324,31 @@ static int16_t s6ScanMemberAt(int i)
 	return ((codeplugChannelGetFlag(&flags, CHANNEL_FLAG_ZONE_SKIP) != 0) ? 0 : ch);
 }
 
-// Look time, as the old scan's step: FM the Scan step time, DMR at least the dwell the HR-C6000 needs
+static bool s6ScanIsDirect(CodeplugChannel_t *c)
+{
+	return ((c->chMode == RADIO_MODE_DIGITAL) &&
+			((c->rxFreq == c->txFreq) || (codeplugChannelGetFlag(c, CHANNEL_FLAG_FORCE_DMO) != 0)));
+}
+
+// S6 1.5.2 (spec 7): the look while searching, the same on every S6 radio; Scan Dwell Time can only make it longer
 static uint16_t s6ScanLookMs(int16_t ch)
+{
+	int least = (s6ScanIsDirect(s6ScanChannel(ch)) ? (int)S6_SCAN_LOOK_DIRECT_MS : (int)S6_SCAN_LOOK_MS);
+	int step = settingsGetScanStepTimeMilliseconds();
+
+	return (uint16_t)((step < least) ? least : step);
+}
+
+// The look at P1 while stopped on a call, where the short carrier check is not possible: as before 1.5.2's common times, so
+// that the call's sound is not away longer: FM the Scan step time, DMR at least the dwell the HR-C6000 needs
+static uint16_t s6ScanStoppedLookMs(int16_t ch)
 {
 	CodeplugChannel_t *c = s6ScanChannel(ch);
 	int step = settingsGetScanStepTimeMilliseconds();
 
 	if (c->chMode == RADIO_MODE_DIGITAL)
 	{
-		bool simplex = ((c->rxFreq == c->txFreq) || (codeplugChannelGetFlag(c, CHANNEL_FLAG_FORCE_DMO) != 0));
+		bool simplex = s6ScanIsDirect(c);
 		int dwell;
 
 		if (step > 150)
@@ -2531,6 +2360,12 @@ static uint16_t s6ScanLookMs(int16_t ch)
 			dwell = (simplex ? SCAN_DMR_SIMPLEX_FAST_MIN_DWELL_TIME : (SCAN_DMR_DUPLEX_FAST_MIN_DWELL_TIME + SCAN_DMR_DUPLEX_FAST_EXTRA_DWELL_TIME));
 		}
 
+		// S6 1.5.2 (spec 7): direct mode: the first readings after a retune are not good yet, and 60 ms of good ones are needed
+		if (simplex && (dwell < (int)(S6_SCAN_DIRECT_READINGS_MS + S6_SCAN_READING_GOOD_MS)))
+		{
+			dwell = (int)(S6_SCAN_DIRECT_READINGS_MS + S6_SCAN_READING_GOOD_MS);
+		}
+
 		return (uint16_t)((step < dwell) ? dwell : step);
 	}
 
@@ -2540,23 +2375,31 @@ static uint16_t s6ScanLookMs(int16_t ch)
 static bool s6ScanCanPeek(int16_t ch)
 {
 	CodeplugChannel_t *c = s6ScanChannel(ch);
-	bool dmrSimplex = ((c->chMode == RADIO_MODE_DIGITAL) &&
-			((c->rxFreq == c->txFreq) || (codeplugChannelGetFlag(c, CHANNEL_FLAG_FORCE_DMO) != 0)));
 
 	return s6ScanMayPeek((trxGetBandFromFrequency(c->rxFreq) == currentRadioDevice->trxCurrentBand[TRX_RX_FREQ_BAND]),
-			dmrSimplex);
+			s6ScanIsDirect(c));
 }
 
 // A sample's look: a short carrier check on the same band; another band needs the full load
 static uint16_t s6ScanSampleLookMs(int16_t ch)
 {
-	return (s6ScanCanPeek(ch) ? S6_SCAN_PEEK_MS : s6ScanLookMs(ch));
+	return (s6ScanCanPeek(ch) ? S6_SCAN_PEEK_MS : s6ScanStoppedLookMs(ch));
 }
 
-// S6 1.3.23: a DMR channel's confirm may go on while the sync holds, for a late entry to open the audio
-static uint16_t s6ScanConfirmMaxMs(int16_t ch)
+// S6 1.5.2: DMR and SPDR channels have their own times for a call to open
+static bool s6ScanIsDigital(int16_t ch)
 {
-	return ((s6ScanChannel(ch)->chMode == RADIO_MODE_DIGITAL) ? S6_SCAN_CONFIRM_DMR_MAX_MS : S6_SCAN_CONFIRM_MS);
+	return (s6ScanChannel(ch)->chMode == RADIO_MODE_DIGITAL);
+}
+
+static bool s6ScanIsSpdr(int16_t ch)
+{
+#if defined(ENABLE_SPDR)
+	return (s6ScanIsDigital(ch) && s6SpdrChannelIs(s6ScanChannel(ch)->NOT_IN_CODEPLUG_flag));
+#else
+	(void)ch;
+	return false;
+#endif
 }
 
 static uint8_t s6ScanTimeSlot(CodeplugChannel_t *c)
@@ -2617,6 +2460,17 @@ static const s6ScanWatchIds_t *s6ScanWatchIdsFor(int16_t ch)
 // A call for that channel's talkgroups is being received on this frequency now
 static bool s6ScanHeardOnFrequency(int16_t ch)
 {
+	// S6 1.5.1: a muted call is no call; it is asked with the key of the channel the radio is on, so only when both have the same
+	if (dmrAesRxKnownMuted())
+	{
+		uint8_t key = s6ScanChannel(s6Scan.home)->encrypt;
+
+		if (s6ScanChannel(ch)->encrypt == key)
+		{
+			return false;
+		}
+	}
+
 	if (s6Peeking || (trxGetMode() != RADIO_MODE_DIGITAL) || (slotState == DMR_STATE_IDLE))
 	{
 		return false;
@@ -2662,18 +2516,10 @@ static void s6ScanContextRestore(const s6ScanContext_t *c)
 static void s6ScanContextFor(const CodeplugChannel_t *ch, s6ScanContext_t *c)
 {
 	bool groupValid = codeplugRxGroupGetDataForIndex(ch->rxGroupList, &c->group);
-	int idx = nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE];
 
 	c->lastGroup = (groupValid ? ch->rxGroupList : -1);
 
-	if (groupValid && (idx < c->group.NOT_IN_CODEPLUG_numTGsInGroup))
-	{
-		codeplugContactGetDataForIndex(c->group.contacts[idx], &c->contact);
-	}
-	else
-	{
-		codeplugContactGetDataForIndex(ch->contact, &c->contact);
-	}
+	codeplugContactGetDataForIndex(ch->contact, &c->contact); // S6 1.5.2: the channel's Contact, never the list's entry
 
 	c->tgOrPcId = ((nonVolatileSettings.overrideTG != 0) ? nonVolatileSettings.overrideTG : codeplugContactGetPackedId(&c->contact));
 }
@@ -2724,7 +2570,6 @@ static void s6ScanPeekEnd(void)
 // Channel ch into the receiver (between ticks: currentChannelData and the globals are the tuned channel's)
 static void s6ScanLoad(int16_t ch)
 {
-	int16_t groupIndex = nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE];
 	uint32_t prevRx = currentRadioDevice->currentRxFrequency;
 
 	s6ScanPeekEnd();
@@ -2755,11 +2600,6 @@ static void s6ScanLoad(int16_t ch)
 	if ((currentRadioDevice->currentRxFrequency != prevRx) && (audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF))
 	{
 		audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
-	}
-
-	if (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] != groupIndex)
-	{
-		settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], groupIndex);
 	}
 
 	s6LoadedNumber = ch;
@@ -2843,12 +2683,12 @@ static void s6ScanReconcile(void)
 static void s6ScanRedraw(bool headerOnly)
 {
 	(void)headerOnly; // the status bar only
-	uiChannelModeHeaderDraw(true, false, false); // S6 1.3.31: inside the screen's code it stays open
+	uiChannelModeHeaderDraw(true, false); // S6 1.3.31: inside the screen's code it stays open
 }
 
 // S6 1.3.31: the top bar drawn from anywhere (the main loop too) shows the displayed channel:
 // its data are put in place first when they are not already (see s6ShownDrawOpensWindow())
-void uiChannelModeHeaderDraw(bool redrawOnly, bool sweeping, bool forceBatteryDisplay)
+void uiChannelModeHeaderDraw(bool redrawOnly, bool forceBatteryDisplay)
 {
 	bool opens = s6ShownDrawOpensWindow(s6InTick);
 
@@ -2859,11 +2699,11 @@ void uiChannelModeHeaderDraw(bool redrawOnly, bool sweeping, bool forceBatteryDi
 
 	if (redrawOnly)
 	{
-		uiUtilityRedrawHeaderOnly(sweeping, forceBatteryDisplay);
+		uiUtilityRedrawHeaderOnly(forceBatteryDisplay);
 	}
 	else
 	{
-		uiUtilityRenderHeader(sweeping, forceBatteryDisplay);
+		uiUtilityRenderHeader(forceBatteryDisplay);
 	}
 
 	if (opens)
@@ -2925,7 +2765,6 @@ static bool s6ScanRun(void)
 
 
 	directChannelNumber = 0;
-	uiDataGlobal.talkaround = false;
 	uiDataGlobal.Scan.direction = 1;
 
 	hasBlock = codeplugGetOpenGD77CustomDataBounded(CODEPLUG_CUSTOM_DATA_TYPE_ZONE_SCAN, block, sizeof(block));
@@ -2938,7 +2777,8 @@ static bool s6ScanRun(void)
 	s6Scan.memberAt = s6ScanMemberAt;
 	s6Scan.lookMs = s6ScanLookMs;
 	s6Scan.sampleLookMs = s6ScanSampleLookMs;
-	s6Scan.confirmMaxMs = s6ScanConfirmMaxMs;
+	s6Scan.isDigital = s6ScanIsDigital;
+	s6Scan.isSpdr = s6ScanIsSpdr;
 	s6Scan.sameFrequency = s6ScanSameFrequency;
 	s6Scan.heardOnFrequency = s6ScanHeardOnFrequency;
 	s6Scan.isSkipped = s6ChannelHasZoneSkip; // S6 1.3.30: Skip wins over P1, and counts at once
@@ -2949,15 +2789,15 @@ static bool s6ScanRun(void)
 	s6Away = false;
 	s6Peeking = false;
 	s6LastIcon = S6_SCAN_ICON_NONE;
-	s6SavedGroupIndex = nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE];
 	s6TunedAt = now;
 	s6SettleMs = S6_SCAN_LOOK_SETTLE_MS;
 
 	if ((s6Scan.memberCount < 1) || (s6ScanStart(&s6Scan, now, selected, &s6ScanOut) == false))
 	{
 		s6Scan.state = S6_SCAN_STATE_OFF;
-		return false;
+		return false; // S6 1.5.2: nothing to scan: the channel stays as it is, with its Talkaround
 	}
+	uiDataGlobal.talkaround = false; // each channel sets its own when the scan comes to it
 
 	// After a pause in the same zone: the channels left out with * stay out until the scan is turned off
 	if (s6KeptZone == currentZone.NOT_IN_CODEPLUGDATA_indexNumber)
@@ -3017,7 +2857,7 @@ static void s6ScanTurnOff(void)
 
 	if (menuSystemGetCurrentMenuNumber() == UI_CHANNEL_MODE)
 	{
-		uiUtilityRedrawHeaderOnly(false, false); // the icon goes
+		uiUtilityRedrawHeaderOnly(false); // the icon goes
 	}
 }
 
@@ -3027,6 +2867,12 @@ void uiChannelModeScanTurnOff(void)
 	{
 		s6ScanTurnOff();
 	}
+}
+
+// A call the user hears. S6 1.5.1: a muted call is no call: the scan does not stop on it
+static bool s6CallHeardNow(void)
+{
+	return (((audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF) != 0) && ((trxGetMode() != RADIO_MODE_DIGITAL) || HRC6000CallIsHeard()));
 }
 
 // A paused scan waits at least ms more
@@ -3056,7 +2902,7 @@ static void s6ScanResumeCheck(uiEvent_t *ev)
 		return;
 	}
 
-	if (audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF)
+	if (s6CallHeardNow())
 	{
 		s6ScanWait(S6_SCAN_HOLD_PRIORITY_MS); // a call on the selected channel: 5 s after it, as while scanning
 		return;
@@ -3118,7 +2964,7 @@ static bool s6ScanKey(uiEvent_t *ev)
 		{
 			if (s6ScanNuisanceDelete(&s6Scan, ticksGetMillis(), &s6ScanOut) == false)
 			{
-				soundSetMelody(MELODY_NACK_BEEP);
+				keyToneInstead(MELODY_NACK_BEEP); // S6 1.5.2: nothing cuts it off
 			}
 			keyboardReset();
 			return true;
@@ -3167,13 +3013,31 @@ static void s6ScanLightHold(void)
 {
 	int32_t start = (int32_t)nonVolatileSettings.backLightTimeout * 1000;
 
-	if ((uiChannelModeScanCooldown() >= 0) && ((displayIsBacklightLit() == false) || (menuDataGlobal.lightTimer != start)))
+	if ((displayLightIsSwitchedOff() == false) && s6ScanHoldsLight(&s6Scan, ticksGetMillis()) && ((displayIsBacklightLit() == false) || (menuDataGlobal.lightTimer != start)))
 	{
 		displayLightTrigger(false);
 	}
 }
 
-// S6 1.3.21: the P1 cooldown (s6ScanCooldown()); -1 when the zone scan is not running here
+// S6 1.5.2 (spec 7): the green light while a scan runs: off while it searches, on only when it has stopped on a call
+bool uiScanGreenLight(bool receiving)
+{
+	int menu = menuSystemGetCurrentMenuNumber();
+
+	if ((uiDataGlobal.Scan.active == false) || (menu == UI_CPS) || (menu == UI_TX_SCREEN) || (menu == UI_POWER_OFF))
+	{
+		return receiving;
+	}
+
+	if (menuSystemGetRootMenuNumber() == UI_VFO_MODE)
+	{
+		return (receiving && (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED));
+	}
+
+	return s6ScanGreenLight(&s6Scan, receiving);
+}
+
+// S6 1.3.21: the cooldown bar (s6ScanCooldown()); -1 when the zone scan is not running here
 int16_t uiChannelModeScanCooldown(void)
 {
 	if ((menuSystemGetRootMenuNumber() != UI_CHANNEL_MODE) || (s6ScanActive() == false))
@@ -3226,8 +3090,7 @@ static void scanning(void)
 {
 	uint32_t now = ticksGetMillis();
 	bool settled = ((now - s6TunedAt) >= s6SettleMs);
-	bool carrier = false;
-	bool open = false;
+	s6ScanHeard_t heard = { false, false, false, false };
 
 	s6ScanApply(); // whatever a key asked for since the last tick
 
@@ -3243,18 +3106,20 @@ static void scanning(void)
 
 	if (settled)
 	{
-		// S6 1.3.23: in the confirm states too (the confirm goes on while the DMR sync holds)
-		if ((s6Scan.state == S6_SCAN_STATE_LOOK) || (s6Scan.state == S6_SCAN_STATE_SAMPLE_LOOK) ||
-				(s6Scan.state == S6_SCAN_STATE_CONFIRM) || (s6Scan.state == S6_SCAN_STATE_SAMPLE_CONFIRM))
+		if (s6ScanWantsSignal(&s6Scan))
 		{
-			carrier = (trxCarrierDetected(RADIO_DEVICE_PRIMARY) ||
-					((s6Peeking == false) && (trxGetMode() == RADIO_MODE_DIGITAL) && HRC6000HasGotSync()));
+			bool dmr = ((s6Peeking == false) && (trxGetMode() == RADIO_MODE_DIGITAL));
+
+			// S6 1.5.2: the HR-C6000 starts a reception, and has a timeslot, only on the channel's Color Code
+			heard.colorCode = (dmr && HRC6000HasGotSync());
+			heard.carrier = (trxCarrierDetected(RADIO_DEVICE_PRIMARY) || heard.colorCode);
+			heard.cannotPlay = (dmr && HRC6000CallCannotPlay());
 		}
 
-		open = ((s6Peeking == false) && ((audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF) != 0));
+		heard.open = ((s6Peeking == false) && s6CallHeardNow());
 	}
 
-	s6ScanTick(&s6Scan, now, carrier, open, &s6ScanOut);
+	s6ScanTick(&s6Scan, now, &heard, &s6ScanOut);
 	s6ScanApply();
 	s6ScanLightHold();
 
@@ -3388,9 +3253,103 @@ bool uiChannelModeScanIsAway(void)
 	return (s6ScanActive() && (s6Away || s6Peeking));
 }
 
+// S6 1.5.1: the channel the screen shows while the scan's receiver is on another one (for the tones' No Beep setting)
+const CodeplugChannel_t *uiChannelModeShownData(void)
+{
+	return (s6ScanActive() ? &channelScreenChannelData : currentChannelData);
+}
+
+// S6 1.5.1: a short look at the priority channel
+bool uiChannelModeScanIsSampling(void)
+{
+	return (s6ScanActive() && ((s6Scan.state == S6_SCAN_STATE_SAMPLE_LOOK) || (s6Scan.state == S6_SCAN_STATE_SAMPLE_CONFIRM)));
+}
+
 bool uiChannelModeScanIsPeeking(void)
 {
 	return s6Peeking;
+}
+
+// S6 1.5.2: the channel that PTT would send on is a digital one with no Contact: PTT is refused, nothing is sent to a group that
+// nobody programmed. The record of the selected channel is read: during the scan another one may be loaded. An accepted private
+// call is answered; RX Only has its own refusal.
+bool uiChannelModeNoContact(void)
+{
+	int index = codeplugGetLastUsedChannelNumberInCurrentZone();
+	CodeplugChannel_t channel;
+	CodeplugContact_t contact;
+
+	if ((menuSystemGetRootMenuNumber() != UI_CHANNEL_MODE) || (currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone <= 0) || channelGroupCallIsOn(index))
+	{
+		return false;
+	}
+
+	codeplugChannelGetDataForIndex(index, &channel);
+
+	return ((channel.chMode == RADIO_MODE_DIGITAL) && (codeplugChannelGetFlag(&channel, CHANNEL_FLAG_RX_ONLY) == 0) &&
+			((codeplugContactGetDataForIndex(channel.contact, &contact) == false) || ((uint8_t)contact.name[0] == 0xFFU))); // 0xFF: an empty place
+}
+
+// S6 1.5.2: a private call that is accepted during a scan is answered on the channel
+// where it came in: the channel of the private call whose accept box opens. 0: no scan is on.
+static int16_t s6CallChannel = 0;
+
+void uiChannelModeCallNote(void)
+{
+	s6CallChannel = 0;
+	if (s6ScanOn && (menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE))
+	{
+		// the scan stands still while the box shows; a paused scan hears the selected channel
+		s6CallChannel = (s6ScanActive() ? s6LoadedNumber : (int16_t)codeplugGetLastUsedChannelNumberInCurrentZone());
+	}
+}
+
+// The call is accepted: its channel becomes the selected one, loaded for PTT, and the scan is off, so the radio stays there.
+// Before the caller is set (acceptPrivateCall()): a channel load ends the call of another channel.
+void uiChannelModeCallAccepted(void)
+{
+	int16_t ch = s6CallChannel;
+	bool other = (ch != (int16_t)codeplugGetLastUsedChannelNumberInCurrentZone());
+
+	s6CallChannel = 0;
+	if (ch <= 0)
+	{
+		return;
+	}
+
+	monitorModeEnd(); // before the load: its end sets the Color Code of the channel it began on
+	menuMainScanForget();
+
+	if (other && CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone))
+	{
+		(void)codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, ch);
+	}
+	else if (other)
+	{
+		for (int i = 0; i < currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone; i++)
+		{
+			if (currentZone.channels[i] == ch)
+			{
+				(void)codeplugSetLastUsedChannelInZone(currentZone.NOT_IN_CODEPLUGDATA_indexNumber, (int16_t)i);
+				break;
+			}
+		}
+	}
+
+	if (uiDataGlobal.Scan.active)
+	{
+		uiChannelModeStopScanning(); // loads the selected channel
+	}
+	else if (other)
+	{
+		uiChannelModeLoadChannelData(false); // a refused PTT stopped the scan while the box showed
+	}
+
+	// Scan Off, as the user's own
+	s6ScanOn = false;
+	s6AfterTx = false;
+	settingsSetOptionBit(BIT_SCAN_ON_BOOT_ENABLED, false);
+	s6KeptZone = S6_SCAN_NO_ZONE;
 }
 
 // PTT while scanning: true when the scan goes on, with the selected channel loaded for the transmission
@@ -3410,12 +3369,6 @@ bool uiChannelModeScanPtt(void)
 		s6ScanShow(s6Scan.selected);
 	}
 	s6ScanLoad(s6Scan.selected);
-
-	if (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] != s6SavedGroupIndex)
-	{
-		settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], s6SavedGroupIndex);
-		uiChannelModeLoadChannelData(true);
-	}
 
 	uiDataGlobal.Scan.state = SCAN_STATE_PAUSED;
 	return true;
@@ -3462,7 +3415,6 @@ static void s6ScanSelectedChanged(void)
 	s6Away = false;
 	s6Peeking = false;
 	s6LoadedNumber = s6ShownNumber = selected;
-	s6SavedGroupIndex = nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE];
 	s6TunedAt = ticksGetMillis();
 	s6SettleMs = S6_SCAN_LOOK_SETTLE_MS;
 	memset(s6WatchIds, 0, sizeof(s6WatchIds));
@@ -3499,11 +3451,6 @@ static void s6ScanStopRadio(void)
 		}
 		s6Away = false;
 		currentChannelData = &channelScreenChannelData;
-
-		if (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] != s6SavedGroupIndex)
-		{
-			settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], s6SavedGroupIndex);
-		}
 
 		// Back to the selected channel, on the screen and in the receiver
 		uiChannelModeLoadChannelData(false);
@@ -3569,67 +3516,16 @@ static void channelZoneStep(bool up)
 	}
 }
 
-// The next or previous talkgroup of the channel's RX group list (DMR). A talkgroup chosen from the contacts is
-// dropped first (as Up / Down did before).
-static void channelTalkgroupStep(bool up)
-{
-	// S6 1.3.21: the error beep when the press changes nothing (no RX group list of two or more
-	// talkgroups, and no talkgroup chosen from the contacts to drop)
-	if ((currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup <= 1) && (nonVolatileSettings.overrideTG == 0))
-	{
-		nextKeyBeepMelody = (int16_t *)MELODY_ERROR_BEEP;
-	}
-
-	if (currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup > 1)
-	{
-		if (nonVolatileSettings.overrideTG == 0)
-		{
-			if (up)
-			{
-				settingsIncrement(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], 1);
-				if (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] > (currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup - 1))
-				{
-					settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], 0);
-					menuChannelExitStatus |= (MENU_STATUS_LIST_TYPE | MENU_STATUS_FORCE_FIRST);
-				}
-			}
-			else
-			{
-				settingsDecrement(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], 1);
-				if (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] < 0)
-				{
-					settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE],
-							(int16_t) (currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup - 1));
-				}
-
-				if (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] == 0)
-				{
-					menuChannelExitStatus |= (MENU_STATUS_LIST_TYPE | MENU_STATUS_FORCE_FIRST);
-				}
-			}
-		}
-	}
-
-	settingsSet(nonVolatileSettings.overrideTG, 0);// setting the override TG to 0 indicates the TG is not overridden
-	menuPrivateCallClear();
-	updateTrxID();
-	// We're in digital mode, RXing, and current talker is already at the top of last heard list,
-	// hence immediately display complete contact/TG info on screen
-	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-	if (isQSODataAvailableForCurrentTalker())
-	{
-		(void)addTimerCallback(uiUtilityRenderQSODataAndUpdateScreen, 2000, UI_CHANNEL_MODE, true);
-	}
-	uiChannelModeUpdateScreen(0);
-}
-
 // One squelch step of the channel shown (FM; a DMR channel has no squelch level). It is written to that channel when
 // the key is released.
 static void channelSquelchStep(bool up)
 {
 	if (currentChannelData->chMode != RADIO_MODE_ANALOG)
 	{
-		nextKeyBeepMelody = (int16_t *)MELODY_ERROR_BEEP; // S6 1.3.21: a press that does nothing here
+		if (keyBeepSilentRelease == false) // once for a held key
+		{
+			tytButtonsPressDoesNothing(true); // S6 1.3.21: a press that does nothing here
+		}
 		return;
 	}
 
@@ -3694,7 +3590,7 @@ static void channelSquelchTrack(uiEvent_t *ev)
 }
 
 // The front Up and Down keys as the codeplug sets them (standard: Short Press Zone Up/Down, Long Press Squelch Up/Down).
-// SK2 with Up / Down stays TX power. False: the older Short Press handlers (Talkgroup / Squelch) do it.
+// SK2 with Up / Down stays TX power.
 static bool tytUpDownKeys(uiEvent_t *ev)
 {
 	int key = ev->keys.key;
@@ -3706,21 +3602,24 @@ static bool tytUpDownKeys(uiEvent_t *ev)
 		{
 			channelSquelchStep(up);
 		}
+		else if (KEYCHECK_LONGDOWN(ev->keys, key))
+		{
+			tytButtonsPressDoesNothing(true); // S6 1.5.2: Unassigned
+		}
 		return true;
 	}
 
 	if (KEYCHECK_SHORTUP(ev->keys, key))
 	{
-		switch (tytButtonsGet(TYT_BTN_UPDOWN_SHORT))
+		if (tytButtonsGet(TYT_BTN_UPDOWN_SHORT) == TYT_UPDOWN_ZONE)
 		{
-			case TYT_UPDOWN_ZONE:
-				channelZoneStep(up);
-				return true;
-			case TYT_UPDOWN_TG_SQUELCH:
-				return false;
-			default:
-				return true;
+			channelZoneStep(up);
 		}
+		else
+		{
+			tytButtonsPressDoesNothing(true); // S6 1.5.2: Unassigned
+		}
+		return true;
 	}
 
 	return false;
@@ -3742,14 +3641,7 @@ static void updateTrxID(void)
 		 *
 			tsSetManualOverride(CHANNEL_CHANNEL, TS_NO_OVERRIDE);
 		*/
-		if ((currentRxGroupData.name[0] != 0) && (nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE] < currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup))
-		{
-			codeplugContactGetDataForIndex(currentRxGroupData.contacts[nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE]], &currentContactData);
-		}
-		else
-		{
-			codeplugContactGetDataForIndex(currentChannelData->contact, &currentContactData);
-		}
+		codeplugContactGetDataForIndex(currentChannelData->contact, &currentContactData); // S6 1.5.2: never the list's entry
 
 		tsSetContactHasBeenOverriden(CHANNEL_CHANNEL, false);
 

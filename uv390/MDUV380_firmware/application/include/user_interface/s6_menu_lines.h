@@ -98,9 +98,24 @@ enum
 
 // The top list: "Channel Setup" is hidden on the VFO screen (VFO Setup, in Radio Setup, is the VFO's); "Last Heard"
 // stays first on both
-#define S6_MENU_LINE_TOP_SHOWN(inVFO)       ((inVFO) ? (NUM_MENU_LINE_TOP_ITEMS - 1) : NUM_MENU_LINE_TOP_ITEMS)
-#define S6_MENU_LINE_TOP_ID(pos, inVFO)     (((inVFO) && ((pos) >= MENU_LINE_TOP_CHANNEL)) ? ((pos) + 1) : (pos))
-#define S6_MENU_LINE_TOP_POS(id, inVFO)     (((inVFO) && ((id) > MENU_LINE_TOP_CHANNEL)) ? ((id) - 1) : (id))
+#include <stdbool.h>
+// S6 1.5.2: "Location Setup" is hidden on a radio without a GPS receiver
+static inline int s6MenuLineTopShown(bool inVFO, bool hasGps)
+{
+	return (NUM_MENU_LINE_TOP_ITEMS - (inVFO ? 1 : 0) - (hasGps ? 0 : 1));
+}
+
+static inline int s6MenuLineTopId(int pos, bool inVFO, bool hasGps)
+{
+	int id = ((inVFO && (pos >= MENU_LINE_TOP_CHANNEL)) ? (pos + 1) : pos);
+
+	return (((hasGps == false) && (id >= MENU_LINE_TOP_LOCATION)) ? (id + 1) : id);
+}
+
+static inline int s6MenuLineTopPos(int id, bool inVFO, bool hasGps)
+{
+	return (id - ((inVFO && (id > MENU_LINE_TOP_CHANNEL)) ? 1 : 0) - (((hasGps == false) && (id > MENU_LINE_TOP_LOCATION)) ? 1 : 0));
+}
 
 // S6 1.3.32: the Display Setup has three settings for the screen again:
 // Day Brightness, Night Brightness and the Timeout Brightness. They replace the one Brightness line (the current
@@ -149,7 +164,7 @@ enum
 	MENU_LINE_RADIO_SCAN = 0,        // Off / On
 	MENU_LINE_RADIO_AUTO_LOCK,
 	MENU_LINE_RADIO_LEDS,            // "LEDs": On / Off (the CPS's LED Indicator, option bit 6 inverted)
-	MENU_LINE_RADIO_BATT_SAVER,      // "Batt Saver": Off / Low / Med / High (ecoLevel 0, 1, 2, 4)
+	MENU_LINE_RADIO_BATT_SAVER,      // "Batt Saver": Off / On (ecoLevel 0, 1)
 	MENU_LINE_RADIO_VFO,             // "VFO" on the channel screen, "Channel" on the VFO screen
 	MENU_LINE_RADIO_VFO_SETUP,       // "VFO Setup", only shown on the VFO screen
 	MENU_LINE_RADIO_WIPE,            // "Wipe Radio", always the last line

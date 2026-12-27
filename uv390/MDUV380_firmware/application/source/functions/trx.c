@@ -123,7 +123,7 @@ const uint16_t TRX_DCSCodes[] = {
 		0x023, 0x025, 0x026, 0x031, 0x032, 0x043, 0x047, 0x051, 0x054, 0x065, 0x071, 0x072, 0x073, 0x074,
 		0x114, 0x115, 0x116, 0x125, 0x131, 0x132, 0x134, 0x143, 0x152, 0x155, 0x156, 0x162, 0x165, 0x172, 0x174,
 		0x205, 0x223, 0x226, 0x243, 0x244, 0x245, 0x251, 0x261, 0x263, 0x265, 0x271,
-		0x306, 0x311, 0x315, 0x331, 0x343, 0x345, 0x351, 0x364, 0x365, 0x371,
+		0x306, 0x311, 0x315, 0x331, 0x343, 0x346, 0x351, 0x364, 0x365, 0x371,
 		0x411, 0x412, 0x413, 0x423, 0x431, 0x432, 0x445, 0x464, 0x465, 0x466,
 		0x503, 0x506, 0x516, 0x532, 0x546, 0x565,
 		0x606, 0x612, 0x624, 0x627, 0x631, 0x632, 0x654, 0x662, 0x664,
@@ -179,6 +179,7 @@ static uint8_t trxCssMeasureCount = 0;
 static uint8_t currentCC = 1;
 
 #define CTCSS_HOLD_DELAY            6
+#define PEEK_END_SETTLE_MS         10U // the noise reading is good about 5 ms after a retune; shorter than the squelch's own period
 #define SQUELCH_CLOSE_DELAY         1
 
 #define SIZE_OF_FILL_BUFFER       128 // Tested by Jose EA5SW, and it's needed, 64 makes the beeps and audio to disappear.
@@ -325,6 +326,7 @@ void trxSetModeAndBandwidth(int mode, bool bandwidthIs25kHz)
 				break;
 
 			case RADIO_MODE_DIGITAL:
+				HRC6000CallForget();
 				HRC6000ResetTimeSlotDetection();
 				// We need to reset the slot state because some part of the UI
 				// are getting stuck, like the green LED and QSO info, while navigating the UI.
@@ -539,7 +541,7 @@ bool trxCheckAnalogSquelch(void)
 		return false;
 	}
 
-	if (uiVFOModeSweepScanning(false) || (currentRadioDevice->currentMode == RADIO_MODE_NONE))
+	if (currentRadioDevice->currentMode == RADIO_MODE_NONE)
 	{
 		return false;
 	}
@@ -636,10 +638,7 @@ bool trxCheckAnalogSquelch(void)
 					taskENTER_CRITICAL();
 					radioSetAudioPath(true);						//Select the FM Audio Path
 					audioAmpEnable(AUDIO_AMP_CHANNEL_RF);
-					if (uiChannelModeScanLightAllowed()) // S6 1.3.23: while scanning, only a call on P1 lights the screen
-					{
-						displayLightTrigger(false);
-					}
+					displayLightForCall(); // S6 1.3.23: while scanning, only a call on P1 lights the screen
 					currentRadioDevice->analogTriggeredAudio = false;
 					trxCssMeasureCount = 0;
 					taskEXIT_CRITICAL();
@@ -780,6 +779,10 @@ void trxPeekEnd(void)
 	radioSetFrequency(currentRadioDevice->currentRxFrequency, false);
 	taskEXIT_CRITICAL();
 	trxSetSquelchOverride(false, 0, 0);
+	// S6 1.5.2: the last reading is that of the channel looked at, and the first ones after a retune say "no signal". The
+	// squelch waits for a reading of its own channel, or it would shut in the middle of the call the scan is stopped on.
+	ticksTimerStart((ticksTimer_t *)&trxNextRssiNoiseSampleTimer, PEEK_END_SETTLE_MS);
+	ticksTimerStart((ticksTimer_t *)&trxNextSquelchCheckingTimer, RSSI_NOISE_SAMPLE_PERIOD_PIT);
 }
 
 uint32_t trxGetFrequency(void)
@@ -1292,7 +1295,7 @@ bool trxPowerUpDownRxAndC6000(bool powerUp, bool includeC6000, bool includeMic)
 
 			SPI0WritePageRegByte(0x04, 0x06, 0x21); // Use SPI vocoder under MCU control
 
-			HRC6000SetDmrRxGain(getVolumeControl());			//restore gain to the volume control setting
+			HRC6000SetDmrRxGain(soundGetVolumeGain());			//restore gain to the volume control setting
 
 			// Needs to reset all the audio (I2S BUS/buffering and sound counters).
 			vTaskDelay((10U / portTICK_PERIOD_MS));

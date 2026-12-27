@@ -27,19 +27,17 @@
  */
 
 #include "functions/rxPowerSaving.h"
+#include "functions/s6_batt_saver.h"
 #include "functions/trx.h"
 #include "functions/ticks.h"
-#include <interfaces/clockManager.h>
+#include "hardware/HR-C6000.h"
 #include "usb/usb_com.h"
 
-
-#define LOW_SPEED_CLOCK_ECO_THRESHOLD 2
+// S6 1.5.2 (spec 9.3): Batt Saver Off / On, the times in functions/s6_batt_saver.h. No channel has an exception.
 static ecoPhase_t rxPowerSavingState = ECOPHASE_POWERSAVE_INACTIVE;
 static ticksTimer_t ecoPhaseTimer = { 0, 0 };
 volatile static int powerSavingLevel = 1;
 static bool hrc6000IsPoweredOff = false;
-
-
 
 bool rxPowerSavingIsRxOn(void)
 {
@@ -59,28 +57,21 @@ void rxPowerSavingSetLevel(int newLevel)
 	}
 }
 
-int rxPowerSavingGetLevel(void)
+// The receiver on again: AT1846S, C6000 and preamp
+static void receiverOn(void)
 {
-	return powerSavingLevel;
-}
+	hrc6000IsPoweredOff = trxPowerUpDownRxAndC6000(true, hrc6000IsPoweredOff, false);
+	// Give it a bit of time before checking the RSSI and noise: a low reading on a receiver that has only just been
+	// re-enabled is indistinguishable from a carrier, which latches the squelch open.
+	trxPostponeReadRSSIAndNoise(0);
 
-static void resumeBeepAndC6000Tasks(void)
-{
-	vTaskResume(hrc6000Task.Handle);
-	hrc6000Task.Running = true;
-	hrc6000Task.AliveCount = TASK_FLAGGED_ALIVE;
-	vTaskResume(beepTask.Handle);
-	beepTask.Running = true;
-	beepTask.AliveCount = TASK_FLAGGED_ALIVE;
-	//HRC6000FlushMusic();							//G4EML   Needed after restarting the HRC6000 Task to prevent missing DMR audio;
-}
-
-static void suspendBeepAndC6000Tasks(void)
-{
-	vTaskSuspend(beepTask.Handle);
-	beepTask.Running = false;
-	vTaskSuspend(hrc6000Task.Handle);
-	hrc6000Task.Running = false;
+	// S6 1.5.2: DMR and SPDR: the search for a signal starts again now, once at each wake, and so does its 0.6 s idle
+	// timer. The first bursts of a call are then heard whole.
+	if ((trxGetMode() == RADIO_MODE_DIGITAL) && (trxTransmissionEnabled == false) && (trxIsTransmitting == false))
+	{
+		HRC6000ResetTimeSlotDetection();
+		HRC6000InitDigitalDmrRx();
+	}
 }
 
 void rxPowerSavingSetState(ecoPhase_t newState)
@@ -89,7 +80,7 @@ void rxPowerSavingSetState(ecoPhase_t newState)
 	{
 		if (rxPowerSavingState == ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF)
 		{
-			hrc6000IsPoweredOff = trxPowerUpDownRxAndC6000(true, hrc6000IsPoweredOff, false);
+			receiverOn();
 		}
 
 		rxPowerSavingState = newState;
@@ -97,13 +88,7 @@ void rxPowerSavingSetState(ecoPhase_t newState)
 		// Avoid to instantly jump to power saving mode
 		if (rxPowerSavingState == ECOPHASE_POWERSAVE_INACTIVE)
 		{
-			if (powerSavingLevel >= LOW_SPEED_CLOCK_ECO_THRESHOLD)
-			{
-				clockManagerSetRunMode(kAPP_PowerModeRun, CLOCK_MANAGER_SPEED_RUN);
-				resumeBeepAndC6000Tasks();
-			}
-
-			ticksTimerStart(&ecoPhaseTimer, ((12 - (MIN(powerSavingLevel, 4) * 2)) * 1000));
+			ticksTimerStart(&ecoPhaseTimer, S6_SAVER_AWAKE_MS);
 		}
 	}
 }
@@ -119,74 +104,28 @@ void rxPowerSavingTick(uiEvent_t *ev, bool hasSignal)
 				(menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN) || (menuSystemGetCurrentMenuNumber() == UI_CPS) ||
 				(uiDataGlobal.Scan.active && uiDataGlobal.Scan.scanType == SCAN_TYPE_NORMAL_STEP) || ev->hasEvent)
 		{
-			if (rxPowerSavingState != ECOPHASE_POWERSAVE_INACTIVE)
+			if (rxPowerSavingState == ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF)
 			{
-				if (rxPowerSavingState == ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF)
-				{
-					hrc6000IsPoweredOff = trxPowerUpDownRxAndC6000(true, hrc6000IsPoweredOff, false);// Power up AT1846S, C6000 and preamp
-					// The periodic wake below gives itself 25 ms before the next RSSI
-					// and noise sample; this path did not, so the first reading after
-					// a key press could be taken on a receiver that had only just been
-					// re-enabled. A low reading there is indistinguishable from a
-					// carrier, which latches the squelch open -- and since that flag
-					// comes straight back as hasSignal, Eco then stops re-entering and
-					// the green LED stays lit with nothing on frequency.
-					trxPostponeReadRSSIAndNoise(0);
-				}
-
-				if (powerSavingLevel >= LOW_SPEED_CLOCK_ECO_THRESHOLD)
-				{
-					clockManagerSetRunMode(kAPP_PowerModeRun, CLOCK_MANAGER_SPEED_RUN);
-					resumeBeepAndC6000Tasks();
-				}
-
-				rxPowerSavingState = ECOPHASE_POWERSAVE_INACTIVE;
+				receiverOn();
 			}
+			rxPowerSavingState = ECOPHASE_POWERSAVE_INACTIVE;
 
-			// Postpone entering the ECOPHASE_POWERSAVE_INACTIVE
-			ticksTimerStart(&ecoPhaseTimer, ((12 - (MIN(powerSavingLevel, 4) * 2)) * 1000));
+			// Fully awake for 30 s from now
+			ticksTimerStart(&ecoPhaseTimer, S6_SAVER_AWAKE_MS);
 		}
-		else
+		else if (ticksTimerHasExpired(&ecoPhaseTimer) && (powerSavingLevel > 0) && (melody_play == NULL))
 		{
-			if (ticksTimerHasExpired(&ecoPhaseTimer) &&
-					((powerSavingLevel > 0) && (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_NO_ECO) == 0)) &&
-					(melody_play == NULL)
-			)
+			if (rxPowerSavingState == ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF)
 			{
-				int rxDuration = (130 - (10 * powerSavingLevel));
-
-				switch(rxPowerSavingState)
-				{
-					case ECOPHASE_POWERSAVE_INACTIVE:// wait before shutting down
-
-						ticksTimerStart(&ecoPhaseTimer, ((12 - (MIN(powerSavingLevel, 4) * 2)) * 1000));
-						rxPowerSavingState = ECOPHASE_POWERSAVE_WAIT_START;
-						break;
-
-					case ECOPHASE_POWERSAVE_WAIT_START:
-						if ((powerSavingLevel >= LOW_SPEED_CLOCK_ECO_THRESHOLD) && (SETTINGS_GPS_MODE_GET(nonVolatileSettings) <= GPS_MODE_OFF))
-						{
-							suspendBeepAndC6000Tasks();
-							clockManagerSetRunMode(kAPP_PowerModeRun, CLOCK_MANAGER_RUN_ECO_POWER_MODE);
-						}
-
-						rxPowerSavingState = ECOPHASE_POWERSAVE_ACTIVE___RX_IS_ON;
-						// drop through
-
-					case ECOPHASE_POWERSAVE_ACTIVE___RX_IS_ON:
-						hrc6000IsPoweredOff = trxPowerUpDownRxAndC6000(false, (powerSavingLevel > 1), false);// Power down AT1846S, C6000 and preamp
-						ticksTimerStart(&ecoPhaseTimer, (rxDuration * (1 << (powerSavingLevel - 1))));
-						rxPowerSavingState = ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF;
-						break;
-
-					case ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF:
-						//USB_DEBUG_printf("ECOPHASE_POWERSAVE_ACTIVE___RX_IS_ON\n");
-						hrc6000IsPoweredOff = trxPowerUpDownRxAndC6000(true, hrc6000IsPoweredOff, false);// Power up AT1846S, C6000 and preamps
-						ticksTimerStart(&ecoPhaseTimer, (rxDuration * 1));
-						trxPostponeReadRSSIAndNoise(0); // Give it a bit of time, after powering up, before checking the RSSI and Noise values
-						rxPowerSavingState = ECOPHASE_POWERSAVE_ACTIVE___RX_IS_ON;
-						break;
-				}
+				receiverOn();
+				ticksTimerStart(&ecoPhaseTimer, S6_SAVER_ON_MS);
+				rxPowerSavingState = ECOPHASE_POWERSAVE_ACTIVE___RX_IS_ON;
+			}
+			else // the 30 s, or a look, are over
+			{
+				hrc6000IsPoweredOff = trxPowerUpDownRxAndC6000(false, false, false); // the C6000 too, always on this radio
+				ticksTimerStart(&ecoPhaseTimer, S6_SAVER_OFF_MS);
+				rxPowerSavingState = ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF;
 			}
 		}
 	}

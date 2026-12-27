@@ -56,7 +56,6 @@ uiDataGlobal_t uiDataGlobal =
 {
 		.userDMRId                    = 0x00,
 		.receivedPcId 	              = 0x00, // No current Private call awaiting acceptance
-		.tgBeforePcMode 	          = 0,    // No TG saved, prior to a Private call being accepted.
 		.displayQSOState              = QSO_DISPLAY_DEFAULT_SCREEN,
 		.displayQSOStatePrev          = QSO_DISPLAY_DEFAULT_SCREEN,
 		.isDisplayingQSOData          = false,
@@ -71,7 +70,6 @@ uiDataGlobal_t uiDataGlobal =
 #endif
 		.rxBeepState                  = RX_BEEP_UNSET,
 		.talkaround                   = false,
-		.daytime                      = DAY,
 		.daytimeOverridden            = UNDEFINED,
 		.lastDistanceMillis           = 0U,
 		.lastDistanceDisplayed        = 0U,
@@ -93,9 +91,6 @@ uiDataGlobal_t uiDataGlobal =
 				.lastIteration          	= false,
 				.scanType               	= SCAN_TYPE_NORMAL_STEP,
 				.stepTimeMilliseconds   	= 0,
-				.scanSweepCurrentFreq		= 0,
-				.sweepSampleIndex			= 0,
-				.sweepSampleIndexIncrement	= 1,
 #if defined(PLATFORM_MD9600)
 				.clickDiscriminator			= 0
 #endif
@@ -107,7 +102,6 @@ uiDataGlobal_t uiDataGlobal =
 				.tmpAnalogFilterLevel         = 0,
 				.tmpTxRxLockMode              = 0,
 				.tmpToneScanCSS               = CSS_TYPE_NONE,
-				.tmpVFONumber                 = 0,
 				.tmpTalkaround                = false,
 				.tmpRoaming                   = ROAMING_OFF,
 				.tmpAudioMute                 = false

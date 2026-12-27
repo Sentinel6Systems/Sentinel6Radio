@@ -18,6 +18,30 @@ bool s6ChannelKeyByteBad(bool optionalDmrIdFlag, uint8_t chEncrypt)
 	return ((optionalDmrIdFlag == false) && (chEncrypt > S6_CHANNEL_KEYS) && (chEncrypt != 0xFFU));
 }
 
+uint8_t s6ChannelKeyFromOwnIdMark(uint8_t mark)
+{
+	if ((mark >= 0xA1U) && (mark <= 0xACU))
+	{
+		return (uint8_t)(mark - 0xA0U);
+	}
+	return ((mark == 0xAFU) ? 0xFFU : S6_KEY_BYTE_DAMAGED);
+}
+
+uint8_t s6ChannelKeyForType(uint8_t storedType, uint8_t chEncrypt)
+{
+	return ((storedType > 2U) ? S6_KEY_BYTE_DAMAGED : chEncrypt);
+}
+
+bool s6ChannelNamesKey(bool optionalDmrIdFlag, uint8_t chEncrypt)
+{
+	return ((s6ChannelKeyId(optionalDmrIdFlag, chEncrypt) != 0) || s6ChannelKeyByteBad(optionalDmrIdFlag, chEncrypt));
+}
+
+bool s6TxKeyRefused(bool channelDigital, bool radioDigital, bool namesKey, bool keyMissing)
+{
+	return (radioDigital ? keyMissing : (channelDigital && namesKey));
+}
+
 uint8_t s6ChannelEncState(bool digital, uint8_t keyId, bool keyLoaded)
 {
 	if ((digital == false) || (keyId == 0))
@@ -132,11 +156,16 @@ s6Badge_t s6ModeBadge(bool isDigital, bool isSpdr, uint8_t encState)
 	return S6_BADGE_DMR; // 1.3.41: encrypted or clear, the mode: DMR; 1.3.42: the key missing too (no KEY?)
 }
 
+s6Badge_t s6SpdrBadge(s6Badge_t badge, bool channelBoth, bool callHeard, bool callBoth)
+{
+	return (((badge == S6_BADGE_SPDR) && (callHeard ? callBoth : channelBoth)) ? S6_BADGE_SPDR_PLUS : badge);
+}
+
 const char *s6ModeBadgeText(s6Badge_t badge)
 {
-	static const char *const TEXT[] = { "FM", "DMR", "SPDR" };
+	static const char *const TEXT[] = { "FM", "DMR", "SPDR", "SPDR+" };
 
-	return (((unsigned)badge <= (unsigned)S6_BADGE_SPDR) ? TEXT[badge] : "FM");
+	return (((unsigned)badge <= (unsigned)S6_BADGE_SPDR_PLUS) ? TEXT[badge] : "FM");
 }
 
 s6KeyIcon_t s6KeyIcon(uint8_t txState, bool rxTraffic, bool rxConfirmedEncrypted)

@@ -59,7 +59,9 @@ enum DMR_SLOT_STATE { DMR_STATE_IDLE, DMR_STATE_RX_1, DMR_STATE_RX_2, DMR_STATE_
 					  DMR_STATE_TX_START_1, DMR_STATE_TX_START_2, DMR_STATE_TX_START_3, DMR_STATE_TX_START_4, DMR_STATE_TX_START_5,
 					  DMR_STATE_TX_START_6, DMR_STATE_TX_START_7, /* encrypted call: idle, PI Header */
 					  DMR_STATE_TX_PRE_1, DMR_STATE_TX_PRE_2, /* S6 1.3.66: SPDR, before the PI header: more headers, the position packet */
-					  DMR_STATE_TX_1, DMR_STATE_TX_2, DMR_STATE_TX_END_1,
+					  DMR_STATE_TX_1, DMR_STATE_TX_2,
+					  DMR_STATE_TX_BOTH, /* S6 1.5.2: SPDR at 3200, every slot from the first header to the last end mark */
+					  DMR_STATE_TX_END_1,
 					  DMR_STATE_TX_POS_1, DMR_STATE_TX_POS_2, DMR_STATE_TX_POS_3, DMR_STATE_TX_POS_4, DMR_STATE_TX_POS_5, DMR_STATE_TX_POS_6, /* S6 1.3.63: the SPDR position packet */
 					  DMR_STATE_TX_END_2, DMR_STATE_TX_END_3_RMO, DMR_STATE_TX_END_3_DMO,
 					  DMR_STATE_REPEATER_WAKE_1, DMR_STATE_REPEATER_WAKE_2, DMR_STATE_REPEATER_WAKE_3,
@@ -111,6 +113,12 @@ void HRC6000SetTalkerAliasLocation(uint32_t Lat, uint32_t Lon);
 void HRC6000SetDmrPosition(bool armed, uint32_t Lat, uint32_t Lon); // S6 1.3.5 "DMR Pos"
 bool HRC6000IRQHandlerIsRunning(void);
 bool HRC6000HasGotSync(void);
+bool HRC6000CallInProgress(void); // S6 1.5.1
+bool HRC6000CallInEitherSlot(void); // S6 1.5.2: SPDR at 3200
+void HRC6000SpdrBothTick(uint32_t now); // S6 1.5.2: SPDR at 3200, each ms
+void HRC6000CallForget(void); // S6 1.5.1: at a channel change
+bool HRC6000CallIsHeard(void); // S6 1.5.1: not muted
+bool HRC6000CallCannotPlay(void); // S6 1.5.2: known to stay muted
 bool HRC6000CCIsHeld(void);
 void HRC6000SetDmrRxGain(int8_t gain);
 void HRC6000SetDmrAGCGain(int8_t gain);

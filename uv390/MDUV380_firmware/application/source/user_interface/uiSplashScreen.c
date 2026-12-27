@@ -158,6 +158,10 @@ menuStatus_t menuAbout(uiEvent_t *ev, bool isFirstRun)
 	{
 		menuSystemPopPreviousMenu();
 	}
+	else
+	{
+		keyPressDoesNothing(ev); // S6 1.5.2
+	}
 
 	return MENU_STATUS_SUCCESS;
 }
@@ -169,15 +173,15 @@ static void tytBootTonePlay(void)
 
 	if (codeplugGetOpenGD77CustomData(CODEPLUG_CUSTOM_DATA_TYPE_BEEP, melodyBuf))
 	{
-		if ((melodyBuf[0] != 0) || (melodyBuf[1] != 0))
+		if (melodyBuf[1] != 0) // S6 1.5.2: the first note's length: 0 ends the melody
 		{
 			soundCreateSong(melodyBuf);
-			soundSetMelody(melody_generic);
+			soundPlayPowerOnTone(melody_generic);
 		}
 	}
 	else
 	{
-		soundSetMelody(MELODY_POWER_ON);
+		soundPlayPowerOnTone(MELODY_POWER_ON);
 	}
 }
 
@@ -322,6 +326,12 @@ static void handleEvent(uiEvent_t *ev)
 			tytBrandPhase = false;
 			codeplugGetBootScreenData(line1, line2, &bootScreenType);
 			strcat(line1, line2);
+			if (bootScreenType == 0) // a Welcome picture needs no text
+			{
+				uint8_t firstByte;
+
+				hasText = codeplugGetOpenGD77CustomDataBounded(CODEPLUG_CUSTOM_DATA_TYPE_IMAGE, &firstByte, 1);
+			}
 			for (char *c = line1; *c != 0; c++)
 			{
 				if (*c != ' ')
@@ -349,17 +359,6 @@ static void handleEvent(uiEvent_t *ev)
 	// S6 1.3.47: no Prompt setting; as Prompt = Beep was (the tune plays, any key or button ends it)
 	if ((melody_play == NULL) || (ev->events != NO_EVENT))
 	{
-#if ! defined(PLATFORM_MD9600)
-		uint8_t filteredSK1Button = (ev->buttons & ~(BUTTON_SK1_SHORT_UP | BUTTON_SK1_LONG_DOWN | BUTTON_SK1_EXTRA_LONG_DOWN));
-
-		// If Safe Pwr-On is enabled, ignore SK1 button events
-		if ((melody_play != NULL) &&
-				((ev->events == BUTTON_EVENT) && settingsIsOptionBitSet(BIT_SAFE_POWER_ON) &&
-						(filteredSK1Button == BUTTON_SK1 || filteredSK1Button == 0)))
-		{
-			return;
-		}
-#endif
 		// Any button or key event, stop the melody then leave
 		if (melody_play != NULL)
 		{

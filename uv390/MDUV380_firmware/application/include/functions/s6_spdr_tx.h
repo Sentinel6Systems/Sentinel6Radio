@@ -21,6 +21,7 @@
 
 #if defined(S6_SPDR_SENDER)
 #include "crypto/spdr_tx.h"
+#include "functions/s6_spdr_both.h"
 
 // 1.3.54: + NOT_DIGITAL; 1.3.55: RANDOM_ERROR (the generator refused, or SPDR_DRAW_MAX reserved values) for RESERVED
 typedef enum { S6_SPDR_TX_OK = 0, S6_SPDR_TX_RANDOM_ERROR, S6_SPDR_TX_NO_KEY, S6_SPDR_TX_NOT_DIGITAL } s6SpdrTxBegin_t;
@@ -52,6 +53,24 @@ const uint8_t *s6SpdrTxLc9(void);
 const uint8_t *s6SpdrTxPi10(void);
 const uint8_t *s6SpdrTxWakeSrc3(void);
 void s6SpdrTxBurst(int burst, uint8_t out27[27]);
+bool s6SpdrTxVoiceSent(void);                 // HR-C6000 interrupt: this call has sent voice: it never starts again
+uint32_t s6SpdrTxRounds(void);               // HR-C6000 interrupt: whole rounds (superframes) of this call sent
+
+// SPDR at 3200, one call in both time slots (spec 8b.16, functions/s6_spdr_both.h). The call is set up by s6SpdrTxBegin()
+// as at the other rates; the HR-C6000 interrupt asks here for the burst of each slot.
+typedef struct
+{
+	s6BothWhat_t what;
+	uint8_t slot;        // 1 or 2
+	uint8_t letter;      // VOICE: 0 (A) to 5 (F)
+	uint8_t part;        // LOCATION: 0 to 2
+	bool micStart;
+	uint8_t data[27];    // 9 bytes (HEADER, END), 10 (KEY), 12 (LOCATION) or 27 (VOICE)
+	uint8_t lc9[9];      // VOICE, burst A of slot 1: the call header for the middle fields of the round
+} s6SpdrBothBurst_t;
+bool s6SpdrTxIsBoth(void);                    // the call set up is one at 3200
+void s6SpdrTxBothStart(void);                 // HR-C6000 interrupt, before the first burst
+bool s6SpdrTxBothNext(uint32_t now, bool wanted, s6SpdrBothBurst_t *out); // false: the last one was the call's last burst
 
 // Codec 2 for the sender (dmr_codec/spdr_c2_tx.c): one encoder at a time in its own fixed area.
 bool spdrC2TxOpen(uint8_t spdrRate);         // false: no encoder (the call sends silence frames only)

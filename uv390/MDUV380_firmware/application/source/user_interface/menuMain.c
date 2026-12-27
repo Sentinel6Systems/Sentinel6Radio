@@ -60,7 +60,11 @@ static menuStatus_t menuMainExitCode = MENU_STATUS_SUCCESS;
 static menuPage_t page = PAGE_TOP;
 static int topIndex = 0;          // the line of the top list that opened the page
 static bool openOnVfoSetup = false; // S6 1.3.26: set by the VFO screen's Menu key
-static bool scanWanted = false;   // "Scan:On", started when the menu is left with Green; S6 1.3.19: "Off" turns it off
+static bool scanWanted = false;   // the Scan line; S6 1.5.2: a choice acts when the menu is left, by whichever key
+static bool scanChosen = false;   // the user changed the Scan line since the menu was opened
+typedef enum { SCAN_LEFT_NONE = 0, SCAN_LEFT_OFF, SCAN_LEFT_ON } scanLeft_t;
+static scanLeft_t scanLeftChannel = SCAN_LEFT_NONE; // the menu was left with a choice for the channels' scan
+static scanLeft_t scanLeftVfo = SCAN_LEFT_NONE;     // and for the VFO's
 
 // S6 1.3.27: Channel Setup edits a copy of the channel on the card; the copy is saved when the page is left
 static CodeplugChannel_t chEdit;
@@ -133,7 +137,7 @@ static bool vfoSetFreq(bool isTx, uint32_t freq)
 {
 	if ((freq == 0U) || (trxGetBandFromFrequency(freq) == FREQUENCY_OUT_OF_BAND))
 	{
-		soundSetMelody(MELODY_ERROR_BEEP);
+		keyToneInstead(MELODY_ERROR_BEEP);
 		return false;
 	}
 
@@ -145,6 +149,7 @@ static bool vfoSetFreq(bool isTx, uint32_t freq)
 	{
 		EDC->rxFreq = freq;
 	}
+	uiVFOModeSetupChanged();
 	settingsSetVFODirty();
 	return true;
 }
@@ -175,9 +180,8 @@ static void vfoChangeTone(uint16_t *tone, bool up)
 	}
 }
 
-// The next (or previous) contact or RX group list the codeplug holds; 0 is None. In the VFO the other one is cleared;
-// S6 1.3.27: a channel keeps both (the CPS keeps both; the radio uses the RX group list when there is one).
-static void vfoChangeContactOrGroup(bool isContact, bool up, bool keepOther)
+// The next (or previous) contact or RX group list the codeplug holds; 0 is None. In the VFO the other one is cleared.
+static void vfoChangeContactOrGroup(bool isContact, bool up)
 {
 	CodeplugContact_t contact;
 	CodeplugRxGroup_t group;
@@ -204,7 +208,7 @@ static void vfoChangeContactOrGroup(bool isContact, bool up, bool keepOther)
 	if (isContact)
 	{
 		EDC->contact = value;
-		if ((value != 0) && (keepOther == false))
+		if (value != 0)
 		{
 			EDC->rxGroupList = 0;
 		}
@@ -212,16 +216,17 @@ static void vfoChangeContactOrGroup(bool isContact, bool up, bool keepOther)
 	else
 	{
 		EDC->rxGroupList = value;
-		if ((value != 0) && (keepOther == false))
+		if (value != 0)
 		{
 			EDC->contact = 0;
 		}
 	}
 
-	if (keepOther == false)
+	if (vfoPrivateCallIsOn())
 	{
-		settingsSet(nonVolatileSettings.overrideTG, 0); // the VFO uses what was chosen here
+		vfoPrivateCallEnd(); // S6 1.5.2: the caller's time slot goes with the call
 	}
+	settingsSet(nonVolatileSettings.overrideTG, 0); // the VFO uses what was chosen here
 }
 
 static void vfoChangeValue(int id, bool up)
@@ -233,7 +238,7 @@ static void vfoChangeValue(int id, bool up)
 		case MENU_LINE_VFO_TYPE:
 			if (vfoIsSpdr()) // 1.3.53: an SPDR VFO stays SPDR (R5); 1.3.54: the error beep, nothing changes
 			{
-				soundSetMelody(MELODY_ERROR_BEEP);
+				keyToneInstead(MELODY_ERROR_BEEP);
 				return;
 			}
 			EDC->chMode = (up ? RADIO_MODE_DIGITAL : RADIO_MODE_ANALOG);
@@ -272,17 +277,18 @@ static void vfoChangeValue(int id, bool up)
 			break;
 		case MENU_LINE_VFO_CONTACT:
 		case MENU_LINE_VFO_CONTACT_NAME:
-			vfoChangeContactOrGroup(true, up, false);
+			vfoChangeContactOrGroup(true, up);
 			break;
 		case MENU_LINE_VFO_RX_GROUP:
 		case MENU_LINE_VFO_RX_GROUP_NAME:
-			vfoChangeContactOrGroup(false, up, false);
+			vfoChangeContactOrGroup(false, up);
 			break;
 		case MENU_LINE_VFO_POWER:
 			changePower(up);
 			break;
 	}
 
+	uiVFOModeSetupChanged();
 	settingsSetVFODirty();
 }
 
@@ -405,7 +411,9 @@ static bool chIsDigital(void)
 
 static bool chLineReadOnly(int id)
 {
-	return (id == MENU_LINE_CH_TYPE); // 1.3.54: every channel's type is fixed
+	// 1.3.54: every channel's type is fixed; 1.5.2: and whom it calls and hears, set in the CPS only
+	return ((id == MENU_LINE_CH_TYPE) || (id == MENU_LINE_CH_CONTACT) || (id == MENU_LINE_CH_CONTACT_NAME) ||
+			(id == MENU_LINE_CH_RX_GROUP) || (id == MENU_LINE_CH_RX_GROUP_NAME));
 }
 
 static bool chTalkaroundPossible(void)
@@ -427,7 +435,7 @@ static bool chSetRx(uint32_t rx)
 
 	if (chCanTune(rx) == false)
 	{
-		soundSetMelody(MELODY_ERROR_BEEP);
+		keyToneInstead(MELODY_ERROR_BEEP);
 		return false;
 	}
 
@@ -440,7 +448,7 @@ static bool chSetTx(uint32_t tx)
 {
 	if (chCanTune(tx) == false)
 	{
-		soundSetMelody(MELODY_ERROR_BEEP);
+		keyToneInstead(MELODY_ERROR_BEEP);
 		return false;
 	}
 
@@ -456,11 +464,14 @@ static bool chIsInUse(void)
 
 static void chChangeValue(int id, bool up)
 {
+	if (chLineReadOnly(id))
+	{
+		keyToneInstead(MELODY_ERROR_BEEP);
+		return;
+	}
+
 	switch (id)
 	{
-		case MENU_LINE_CH_TYPE: // 1.3.54: fixed on every channel, set in the CPS only
-			soundSetMelody(MELODY_ERROR_BEEP);
-			break;
 		case MENU_LINE_CH_RX:
 			if (up ? ((UINT32_MAX - chEdit.rxFreq) > CH_KNOB_STEP) : (chEdit.rxFreq > CH_KNOB_STEP))
 			{
@@ -495,14 +506,6 @@ static void chChangeValue(int id, bool up)
 		case MENU_LINE_CH_TIME_SLOT:
 			codeplugChannelSetFlag(&chEdit, CHANNEL_FLAG_TIMESLOT_TWO, (up ? 1 : 0));
 			break;
-		case MENU_LINE_CH_CONTACT:
-		case MENU_LINE_CH_CONTACT_NAME:
-			vfoChangeContactOrGroup(true, up, true);
-			break;
-		case MENU_LINE_CH_RX_GROUP:
-		case MENU_LINE_CH_RX_GROUP_NAME:
-			vfoChangeContactOrGroup(false, up, true);
-			break;
 		case MENU_LINE_CH_POWER:
 			chEdit.libreDMR_Power = s6ChannelPowerStep(chEdit.libreDMR_Power, up);
 			if (chIsInUse())
@@ -515,6 +518,10 @@ static void chChangeValue(int id, bool up)
 			if (chTalkaroundPossible())
 			{
 				codeplugChannelSetFlag(&chEdit, CHANNEL_FLAG_TALKAROUND, (up ? 1 : 0));
+			}
+			else
+			{
+				keyToneInstead(MELODY_ERROR_BEEP); // S6 1.5.2: "N/A" cannot be turned
 			}
 			break;
 		case MENU_LINE_CH_RX_ONLY:
@@ -589,7 +596,7 @@ static bool chOpen(void)
 
 	if (index <= 0)
 	{
-		soundSetMelody(MELODY_ERROR_BEEP);
+		keyToneInstead(MELODY_ERROR_BEEP);
 		return false;
 	}
 
@@ -624,7 +631,7 @@ static void chSave(void)
 		}
 		else
 		{
-			soundSetMelody(MELODY_ERROR_BEEP);
+			keyToneInstead(MELODY_ERROR_BEEP);
 			uiNotificationShow(NOTIFICATION_TYPE_MESSAGE, NOTIFICATION_ID_MESSAGE, 2000U, "Not saved", true);
 		}
 	}
@@ -663,6 +670,10 @@ static bool chTypingKey(uiEvent_t *ev, int id)
 		{
 			uiDataGlobal.FreqEnter.digits[uiDataGlobal.FreqEnter.index++] = (char)ev->keys.key;
 		}
+		else
+		{
+			tytButtonsPressDoesNothing(true);
+		}
 	}
 	else if (KEYCHECK_PRESS(ev->keys, KEY_LEFT))
 	{
@@ -682,12 +693,17 @@ static bool chTypingKey(uiEvent_t *ev, int id)
 		{
 			chTypingLine = -1;
 			freqEnterReset();
+			keyToneInstead(MELODY_ACK_BEEP); // S6 1.5.2 (spec 5): a typed value that is taken
 		}
 	}
 	else if (KEYCHECK_SHORTUP(ev->keys, KEY_RED) || KEYCHECK_PRESS(ev->keys, KEY_UP) || KEYCHECK_PRESS(ev->keys, KEY_DOWN))
 	{
 		chTypingLine = -1; // the old value stays
 		freqEnterReset();
+	}
+	else
+	{
+		keyPressDoesNothing(ev); // S6 1.5.2
 	}
 
 	return true;
@@ -711,7 +727,7 @@ static int pageItems(menuPage_t p)
 		case PAGE_VFO:
 			return s6VFOSetupLines(vfoIsDigital(), ids);
 		default:
-			return S6_MENU_LINE_TOP_SHOWN(inVFO());
+			return s6MenuLineTopShown(inVFO(), GPS_IS_FITTED());
 	}
 }
 
@@ -724,7 +740,7 @@ static int itemId(int pos)
 	switch (page)
 	{
 		case PAGE_TOP:
-			return S6_MENU_LINE_TOP_ID(pos, inVFO());
+			return s6MenuLineTopId(pos, inVFO(), GPS_IS_FITTED());
 		case PAGE_CHANNEL:
 			return ((pos < s6ChannelSetupLines(chIsDigital(), chIds)) ? chIds[pos] : MENU_LINE_CH_ZONE_SKIP);
 		case PAGE_RADIO:
@@ -751,12 +767,78 @@ static void menuMainExited(void *data)
 	(void)data;
 	chSave(); // S6 1.3.27: Channel Setup left by any way
 	page = PAGE_TOP;
+	if (scanChosen)
+	{
+		*(inVFO() ? &scanLeftVfo : &scanLeftChannel) = (scanWanted ? SCAN_LEFT_ON : SCAN_LEFT_OFF);
+	}
+	scanChosen = false;
 	scanWanted = false;
+}
+
+// S6 1.5.2: the Scan line acts like every other line, whichever key leaves the menu. Every pass of the main loop: once the
+// screen it was chosen on shows. Channels: also after a visit to the VFO (their scan outlasts it); the VFO's scan ends with it.
+void menuMainScanPoll(void)
+{
+	int menu = menuSystemGetCurrentMenuNumber();
+	scanLeft_t choice;
+
+	if (menu == UI_VFO_MODE)
+	{
+		choice = scanLeftVfo;
+		scanLeftVfo = SCAN_LEFT_NONE;
+		if (choice != SCAN_LEFT_NONE)
+		{
+			uiVFOModeScanSet(choice == SCAN_LEFT_ON); // S6 1.3.26
+		}
+		return;
+	}
+	if (menu != UI_CHANNEL_MODE)
+	{
+		return; // the menu, or another screen, still shows
+	}
+	choice = scanLeftChannel;
+	scanLeftChannel = SCAN_LEFT_NONE;
+	scanLeftVfo = SCAN_LEFT_NONE;
+	if ((choice != SCAN_LEFT_NONE) && ((choice == SCAN_LEFT_ON) != uiChannelModeScanIsOn()))
+	{
+		if (choice == SCAN_LEFT_ON)
+		{
+			uiEvent_t e = { .buttons = BUTTON_NONE, .keys = NO_KEYCODE, .rotary = 0, .function = FUNC_START_SCANNING, .events = FUNCTION_EVENT, .hasEvent = true, .time = ticksGetMillis() };
+
+			menuSystemCallCurrentMenuTick(&e);
+		}
+		else
+		{
+			uiChannelModeScanTurnOff();
+		}
+	}
+}
+
+// S6 1.5.2: a private call was accepted, the scan is off: a Scan choice made in the menu before it does not turn it on again
+void menuMainScanForget(void)
+{
+	scanChosen = false;
+	scanWanted = false;
+	scanLeftChannel = SCAN_LEFT_NONE;
+	scanLeftVfo = SCAN_LEFT_NONE;
+}
+
+// S6 1.5.2: a line that opens something, or shows a value of the radio's own: the knob does nothing on it
+static bool lineHasValue(int item)
+{
+	return (((page == PAGE_TOP) || ((page == PAGE_RADIO) && ((item == MENU_LINE_RADIO_VFO) || (item == MENU_LINE_RADIO_VFO_SETUP) || (item == MENU_LINE_RADIO_WIPE))) ||
+			((page == PAGE_LOCATION) && ((item == MENU_LINE_LOCATION_INFO) || (item == MENU_LINE_LOCATION_MAG)))) == false);
 }
 
 static void changeValue(int pos, bool up)
 {
 	int item = itemId(pos);
+
+	if (lineHasValue(item) == false)
+	{
+		keyToneInstead(MELODY_ERROR_BEEP);
+		return;
+	}
 
 	if (page == PAGE_VFO)
 	{
@@ -772,9 +854,8 @@ static void changeValue(int pos, bool up)
 		{
 			case MENU_LINE_DISPLAY_MODE: // Day (the dark look) or Night (reds on black), kept across a power cycle
 				uiDataGlobal.daytimeOverridden = (up ? NIGHT : DAY);
-				settingsSetOptionBit(BIT_AUTO_NIGHT, false);
-				settingsSetOptionBit(BIT_AUTO_NIGHT_OVERRIDE, true);
-				settingsSetOptionBit(BIT_AUTO_NIGHT_DAYTIME, up);
+				settingsSetOptionBit(BIT_DISPLAY_MODE_SET, true);
+				settingsSetOptionBit(BIT_DISPLAY_MODE_NIGHT, up);
 				displayThemeResetToDefault();
 				displayLightTrigger(true);
 				break;
@@ -823,7 +904,7 @@ static void changeValue(int pos, bool up)
 			{
 				int value = (((nonVolatileSettings.backLightTimeout / 5) * 5) + (up ? 5 : -5));
 
-				value = ((value < 5) ? 5 : ((value > 120) ? 120 : value));
+				value = ((value < 0) ? 0 : ((value > 120) ? 120 : value)); // S6 1.5.2: 0 = never off
 				settingsSet(nonVolatileSettings.backLightTimeout, (uint8_t)value);
 				break;
 			}
@@ -838,7 +919,8 @@ static void changeValue(int pos, bool up)
 		switch (item)
 		{
 			case MENU_LINE_RADIO_SCAN: // the zone in use; S6 1.3.26: on the VFO screen, the VFO's scan
-				scanWanted = up; // S6 1.3.26: on the VFO screen, the VFO's scan between its limits
+				scanWanted = up;
+				scanChosen = true;
 				break;
 
 			case MENU_LINE_RADIO_AUTO_LOCK: // in steps of 30 seconds, 0 is off
@@ -857,20 +939,10 @@ static void changeValue(int pos, bool up)
 				ledsEnabledChanged();
 				break;
 
-			case MENU_LINE_RADIO_BATT_SAVER: // S6 1.3.29: Off, Low, Med, High = 0, 1, 2, 4 (S6 1.3.9), at once
-			{
-				static const uint8_t levels[] = { 0, 1, 2, 4 };
-				int at = 0;
-
-				while ((at < 3) && (levels[at] < nonVolatileSettings.ecoLevel))
-				{
-					at++;
-				}
-				at = (up ? ((at < 3) ? (at + 1) : 3) : ((at > 0) ? (at - 1) : 0));
-				settingsSet(nonVolatileSettings.ecoLevel, levels[at]);
+			case MENU_LINE_RADIO_BATT_SAVER: // S6 1.5.2: right On, left Off, at once
+				settingsSet(nonVolatileSettings.ecoLevel, (uint8_t)(up ? 1 : 0));
 				rxPowerSavingSetLevel(nonVolatileSettings.ecoLevel);
 				break;
-			}
 		}
 	}
 	else if ((page == PAGE_LOCATION) && (item == MENU_LINE_LOCATION_GPS)) // the receiver, kept across a power cycle
@@ -952,8 +1024,7 @@ static const char *lineText(int mNum, char *value, size_t valueSize)
 					snprintf(value, valueSize, "%s", (settingsIsOptionBitSet(BIT_ALL_LEDS_DISABLED) ? "Off" : "On"));
 					return "LEDs";
 				case MENU_LINE_RADIO_BATT_SAVER:
-					snprintf(value, valueSize, "%s", ((nonVolatileSettings.ecoLevel == 0) ? "Off" :
-							((nonVolatileSettings.ecoLevel == 1) ? "Low" : ((nonVolatileSettings.ecoLevel == 2) ? "Med" : "High"))));
+					snprintf(value, valueSize, "%s", ((nonVolatileSettings.ecoLevel == 0) ? "Off" : "On"));
 					return "Batt Saver";
 				case MENU_LINE_RADIO_VFO:
 					return (inVFO() ? "Channel" : "VFO");
@@ -974,8 +1045,7 @@ static const char *lineText(int mNum, char *value, size_t valueSize)
 			switch (mNum)
 			{
 				case MENU_LINE_LOCATION_GPS:
-					snprintf(value, valueSize, "%s", ((SETTINGS_GPS_MODE_GET(nonVolatileSettings) == GPS_NOT_DETECTED) ? "None" :
-							((SETTINGS_GPS_MODE_GET(nonVolatileSettings) == GPS_MODE_OFF) ? "Off" : "On")));
+					snprintf(value, valueSize, "%s", ((SETTINGS_GPS_MODE_GET(nonVolatileSettings) <= GPS_MODE_OFF) ? "Off" : "On"));
 					return "GPS";
 				case MENU_LINE_LOCATION_INFO:
 					return "Location Info";
@@ -1036,6 +1106,10 @@ static void updateScreen(void)
 
 		leftSide = lineText(itemId(mNum), rightSide, sizeof(rightSide));
 
+		// S6 1.3.53: a read-only value in grey (1.3.54: a channel's Type; the VFO's Type when it is SPDR; 1.5.2: a channel's Contact and RX Group)
+		bool readOnly = (((page == PAGE_CHANNEL) && chLineReadOnly(itemId(mNum))) || ((page == PAGE_VFO) && vfoLineReadOnly(itemId(mNum))) ||
+				((page == PAGE_LOCATION) && (itemId(mNum) == MENU_LINE_LOCATION_MAG))); // S6 1.3.62: the Mag line
+
 		if ((page == PAGE_RADIO) && (itemId(mNum) == MENU_LINE_RADIO_WIPE)) // S6 1.3.29: in its own colour
 		{
 			menuDisplayEntryWipe(i, mNum, leftSide);
@@ -1044,14 +1118,10 @@ static void updateScreen(void)
 		{
 			// S6 1.3.42: a name line (Contact, RX Group): one space in, the whole name (15 characters) in the value colour
 			snprintf(buf, sizeof(buf), " %s", rightSide);
-			menuDisplayEntry(i, mNum, buf, 1, THEME_ITEM_FG_MENU_ITEM, THEME_ITEM_FG_OPTIONS_VALUE, THEME_ITEM_BG);
+			menuDisplayEntry(i, mNum, buf, 1, THEME_ITEM_FG_MENU_ITEM, (readOnly ? THEME_ITEM_FG_OPTIONS_VALUE_RO : THEME_ITEM_FG_OPTIONS_VALUE), THEME_ITEM_BG);
 		}
 		else if (rightSide[0] != 0)
 		{
-			// S6 1.3.53: a read-only value in grey (1.3.54: a channel's Type; the VFO's Type when it is SPDR)
-			bool readOnly = (((page == PAGE_CHANNEL) && chLineReadOnly(itemId(mNum))) || ((page == PAGE_VFO) && vfoLineReadOnly(itemId(mNum))) ||
-					((page == PAGE_LOCATION) && (itemId(mNum) == MENU_LINE_LOCATION_MAG))); // S6 1.3.62: the Mag line
-
 			snprintf(buf, sizeof(buf), "%s:%s", leftSide, rightSide);
 			menuDisplayEntry(i, mNum, buf, (strlen(leftSide) + 1), THEME_ITEM_FG_MENU_ITEM,
 					(readOnly ? THEME_ITEM_FG_OPTIONS_VALUE_RO : THEME_ITEM_FG_OPTIONS_VALUE), THEME_ITEM_BG);
@@ -1069,33 +1139,9 @@ static void updateScreen(void)
 // (S6 1.3.19: with "Scan:Off" a scan that is on is turned off).
 static void leaveToMainScreen(void)
 {
-	bool startScan = (scanWanted && (inVFO() == false));
-	bool stopScan = ((scanWanted == false) && (inVFO() == false) && uiChannelModeScanIsOn());
-	bool vfo = inVFO();
-	bool vfoScan = scanWanted;
-
 	tytChannelPowerSave(); // a channel's own power stays too
-	settingsSaveIfNeeded(true);
 	menuDataGlobal.currentItemIndex = ((page == PAGE_TOP) ? menuDataGlobal.currentItemIndex : topIndex); // the menu opens there next time
 	menuSystemPopAllAndDisplayRootMenu(); // calls menuMainExited()
-
-	if (stopScan && (menuSystemGetCurrentMenuNumber() == UI_CHANNEL_MODE))
-	{
-		uiChannelModeScanTurnOff();
-	}
-
-	if (startScan && (menuSystemGetCurrentMenuNumber() == UI_CHANNEL_MODE))
-	{
-		uiEvent_t e = { .buttons = BUTTON_NONE, .keys = NO_KEYCODE, .rotary = 0, .function = FUNC_START_SCANNING, .events = FUNCTION_EVENT, .hasEvent = true, .time = ticksGetMillis() };
-
-		menuSystemCallCurrentMenuTick(&e);
-	}
-
-	// S6 1.3.26: Scan On / Off works on the VFO screen too
-	if (vfo && (menuSystemGetCurrentMenuNumber() == UI_VFO_MODE))
-	{
-		uiVFOModeScanSet(vfoScan);
-	}
 }
 
 void menuMainOpenOnVfoSetup(void)
@@ -1107,8 +1153,7 @@ void menuMainOpenOnVfoSetup(void)
 static void switchVFOAndChannel(void)
 {
 	tytChannelPowerSave();
-	settingsSaveIfNeeded(true);
-	menuDataGlobal.currentItemIndex = S6_MENU_LINE_TOP_POS(MENU_LINE_TOP_RADIO, (inVFO() == false)); // the menu opens on "Radio Setup" next time (on the other screen: Channel Setup shows on one only)
+	menuDataGlobal.currentItemIndex = s6MenuLineTopPos(MENU_LINE_TOP_RADIO, (inVFO() == false), GPS_IS_FITTED()); // the menu opens on "Radio Setup" next time (on the other screen: Channel Setup shows on one only)
 
 	if (inVFO())
 	{
@@ -1200,7 +1245,7 @@ static void handleGreen(void)
 			}
 			else if (item == MENU_LINE_LOCATION_MAG)
 			{
-				// S6 1.3.62: read-only; Green does nothing here
+				tytButtonsPressDoesNothing(true); // S6 1.3.62: read-only; Green does nothing here
 			}
 			else
 			{
@@ -1268,7 +1313,6 @@ static void handleEvent(uiEvent_t *ev)
 	else if (KEYCHECK_SHORTUP(ev->keys, KEY_RED))
 	{
 		tytChannelPowerSave(); // a channel's own power stays too
-		settingsSaveIfNeeded(true);
 
 		if (page == PAGE_VFO)
 		{
@@ -1292,6 +1336,10 @@ static void handleEvent(uiEvent_t *ev)
 			menuSystemPopPreviousMenu(); // calls menuMainExited()
 		}
 	}
+	else
+	{
+		menuKeyDoesNothing(ev); // S6 1.5.2 (spec 5.1 no. 8): in the menus too
+	}
 }
 
 menuStatus_t menuMain(uiEvent_t *ev, bool isFirstRun)
@@ -1303,14 +1351,17 @@ menuStatus_t menuMain(uiEvent_t *ev, bool isFirstRun)
 		if (page == PAGE_TOP)
 		{
 			// S6 1.3.19: the item shows whether the scan is on (1.3.26: the VFO's on the VFO screen)
-			scanWanted = (inVFO() ? uiVFOModeScanIsOn() : uiChannelModeScanIsOn());
+			if (scanChosen == false) // a choice stays while a screen opened from the menu shows
+			{
+				scanWanted = (inVFO() ? uiVFOModeScanIsOn() : uiChannelModeScanIsOn());
+			}
 			topIndex = ((menuDataGlobal.currentItemIndex < pageItems(PAGE_TOP)) ? menuDataGlobal.currentItemIndex : 0);
 			menuDataGlobal.currentItemIndex = topIndex;
 
 			// S6 1.3.26: "Menu in VFO opens right to VFO setup"
 			if (openOnVfoSetup && inVFO())
 			{
-				topIndex = S6_MENU_LINE_TOP_POS(MENU_LINE_TOP_RADIO, true);
+				topIndex = s6MenuLineTopPos(MENU_LINE_TOP_RADIO, true, GPS_IS_FITTED());
 				openPage(PAGE_VFO, 0);
 			}
 		}

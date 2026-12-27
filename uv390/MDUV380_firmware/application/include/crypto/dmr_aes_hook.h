@@ -40,14 +40,18 @@ void dmrAesTxCodecFrame(uint16_t *b49);            /* encrypt 49 AMBE params dur
 void dmrAesTxStuffMI(uint16_t *b72);               /* stuff Late-Entry MI into post-ECC codeword */
 void dmrAesTxSkipBurst(void);                      /* S6 1.3.4: a voice burst went out as plain silence (encoder late): 3 air frames to skip */
 int  dmrAesTxActive(void);
+int  dmrAesRxHeard(void); /* S6 1.5.1: 1 = the received call is heard, 0 = muted or not known yet */
+int  dmrAesRxKnownMuted(void); /* S6 1.5.1: known to be muted (for the scan's watched channel) */
 int  dmrAesRxClearSeen(void);
 uint8_t dmrAesRxAllowed(void);
+uint8_t dmrRxChannelKeyed(void); /* S6 1.5.1: the receiving channel names a key: what is not decrypted there is silence */
 void dmrAesRxHoldTunedKey(void);    /* S6 1.3.22: the receive side keeps the tuned channel's key ... */
 void dmrAesRxReleaseTunedKey(void); /* ... while the zone scan's screen code has another channel in currentChannelData */
 uint8_t dmrAesTxKeyMissing(void); /* TYT project: the channel's key is not in the radio, a call would go out in clear */
 /* S6 1.3.42: HR-C6000.c, the keyed-channel guard and the transmission's state for the key icon */
 #include <stdbool.h>
 bool hrc6000KeyedTxRefusedTake(void);
+bool hrc6000SpdrRestartRefusedTake(void); // S6 1.5.2: and it was an SPDR call that had sent voice already ("SPDR Error")
 uint8_t hrc6000TxEncState(void);
 int  dmrAesRxState(void);   /* 0 = clear, 1 = the received call is being decrypted, 2 = it is encrypted and no key fits */
 uint8_t dmrAesUiState(void); /* what the screen shows: 0 clear, 1 encrypted (TX is / will be, or RX decrypting), 2 RX encrypted without a key */

@@ -29,6 +29,7 @@
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiLocalisation.h"
 #include "user_interface/uiUtilities.h"
+#include "user_interface/uiHomeScreen.h" // S6 1.5.2: the icons of the Contacts list
 
 menuDataGlobal_t menuDataGlobal =
 {
@@ -88,7 +89,6 @@ static menuFunctionData_t menuFunctions[] =
 #endif
 		{ menuContactList,          NULL, NULL, 0 },
 		{ menuContactList,          NULL, NULL, 0 },
-		{ menuContactListSubMenu,   NULL, NULL, 0 },
 		{ menuAESKeys,              NULL, NULL, 0 },
 		{ menuLastHeard,            NULL, NULL, 0 }, // S6 1.3.62
 		// *** Add new menus to be accessed using quickkey (ID: 0..31) above this line ***
@@ -127,6 +127,14 @@ static void menuSystemCheckForFirstEntryAudible(menuStatus_t status)
 	}
 }
 
+// The accept box of a private call that comes in: its screen, and the message box it opens
+static bool menuIsPrivateCallBox(void)
+{
+	int menu = menuSystemGetCurrentMenuNumber();
+
+	return ((menu == UI_PRIVATE_CALL) || ((menu == UI_MESSAGE_BOX) && (menuSystemGetPreviousMenuNumber() == UI_PRIVATE_CALL)));
+}
+
 static void menuSystemPushMenuFirstRun(void)
 {
 	uiEvent_t ev = { .buttons = 0, .keys = NO_KEYCODE, .rotary = 0, .function = 0, .events = NO_EVENT, .hasEvent = false, .time = ticksGetMillis() };
@@ -145,7 +153,14 @@ static void menuSystemPushMenuFirstRun(void)
 	menuDataGlobal.currentItemIndex = menuFunctions[menuDataGlobal.controlData.stack[menuDataGlobal.controlData.stackPosition]].lastItemIndex;
 	menuFunctions[menuDataGlobal.controlData.stack[menuDataGlobal.controlData.stackPosition]].exitCallback = NULL;
 	menuFunctions[menuDataGlobal.controlData.stack[menuDataGlobal.controlData.stackPosition]].data = NULL;
-	displayLightTrigger(false);
+	if (menuIsPrivateCallBox())
+	{
+		displayLightForCall(); // S6 1.5.2: a call opens this one, not the user
+	}
+	else
+	{
+		displayLightTrigger(false);
+	}
 
 	// This only happens when on Cal Data or Flash init errors.
 	if (menuDataGlobal.controlData.stack[menuDataGlobal.controlData.stackPosition] == MENU_EMPTY)
@@ -350,6 +365,7 @@ static void menuSystemPreProcessEvent(uiEvent_t *ev)
 	if (ev->hasEvent)
 	{
 		int currentMenu = menuSystemGetCurrentMenuNumber();
+		bool isKnob = ((ev->keys.key == KEY_ROTARY_INCREMENT) || (ev->keys.key == KEY_ROTARY_DECREMENT));
 #if defined(PLATFORM_MD9600)
 		bool isEnteringDTMF = (trxIsTransmitting /* S6 1.3.42: no numerical entry */ && (trxGetMode() == RADIO_MODE_ANALOG));
 #endif
@@ -475,14 +491,14 @@ static void menuSystemPreProcessEvent(uiEvent_t *ev)
 
 		if ((ev->events & SYNTHETIC_EVENT) == 0)
 		{
-			displayLightTrigger(true);
+			displayLightTrigger(isKnob == false); // S6 1.5.2: Backlight Mode Buttons: not the knob
 		}
 	}
 	else
 	{
-		if (((uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA) && (nonVolatileSettings.backlightMode != BACKLIGHT_MODE_BUTTONS)) )
+		if (uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA)
 		{
-			displayLightTrigger(true);
+			displayLightForCall();
 		}
 	}
 #endif // ! MK22
@@ -522,27 +538,74 @@ void menuSystemCallCurrentMenuTick(uiEvent_t *ev)
 	}
 }
 
+// S6 1.5.2: the light of a received call. A zone scan that stops on a channel that is not the priority channel does not
+// light the screen, in FM, DMR and SPDR. Every mode calls this one,
+// never displayLightTrigger().
+void displayLightForCall(void)
+{
+	if (uiChannelModeScanLightAllowed())
+	{
+		displayLightTrigger(false);
+	}
+}
+
+// S6 1.5.2 (spec 4.3): the button function Backlight
+static bool lightPressIsBacklight = false;
+static bool lightSwitchedOff = false;
+
+// fromKeyEvent: a key or a side button (Backlight Mode Buttons lights for these only); not the knobs, not a call
 void displayLightTrigger(bool fromKeyEvent)
 {
-	// BACKLIGHT_MODE_MANUAL is handled in main.c
-	if ((menuSystemGetCurrentMenuNumber() != UI_TX_SCREEN) &&
-			(((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO) || (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_SQUELCH))
-					|| ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS) && fromKeyEvent)))
+	if (fromKeyEvent && lightPressIsBacklight)
 	{
+		return; // the press of the Backlight button lights the screen in no other way
+	}
+
+	if ((menuSystemGetCurrentMenuNumber() != UI_TX_SCREEN) &&
+			((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO) || ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS) && fromKeyEvent)))
+	{
+		lightSwitchedOff = false;
 		menuDataGlobal.lightTimer = nonVolatileSettings.backLightTimeout * 1000;
 
 		displayEnableBacklight(true, nonVolatileSettings.displayBacklightPercentageOff);
 	}
 }
 
+// The main loop, for each key or button event: is it (part of) a press of the button or key that has the function Backlight?
+void displayLightPress(bool isBacklight)
+{
+	lightPressIsBacklight = isBacklight;
+}
+
+// Backlight: a dark screen on, a lit one off, in every mode. Mode None: it stays as this button left it
+void displayLightToggle(void)
+{
+	bool on = (displayIsBacklightLit() == false);
+
+	lightSwitchedOff = (on == false);
+	menuDataGlobal.lightTimer = (on ? (nonVolatileSettings.backLightTimeout * 1000) : 0);
+	displayEnableBacklight(on, nonVolatileSettings.displayBacklightPercentageOff);
+}
+
+// Switched off by hand: a call that goes on does not light it again
+bool displayLightIsSwitchedOff(void)
+{
+	return lightSwitchedOff;
+}
+
 // use -1 to force LED on all the time
 void displayLightOverrideTimeout(int timeout)
 {
+	if (lightSwitchedOff && (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO))
+	{
+		return; // S6 1.5.2: switched off by hand while sending: the TX screen does not light it again
+	}
+
 	int prevTimer = menuDataGlobal.lightTimer;
 
 	menuDataGlobal.lightTimer = timeout;
 
-	if ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO) || (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_SQUELCH))
+	if (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_AUTO)
 	{
 		// Backlight is OFF, or timeout override (-1) as just been set
 		if ((displayIsBacklightLit() == false) || ((timeout == -1) && (prevTimer != -1)))
@@ -562,9 +625,7 @@ void menuSystemInit(time_t_custom UTCdateTimeInSecs)
 	menuDataGlobal.controlData.stack[menuDataGlobal.controlData.stackPosition] = UI_SPLASH_SCREEN;// set the very first screen as the splash screen
 	menuDataGlobal.currentItemIndex = 0;
 
-	if ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_MANUAL) ||
-			(nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS) ||
-			(nonVolatileSettings.backlightMode == BACKLIGHT_MODE_SQUELCH))
+	if (nonVolatileSettings.backlightMode == BACKLIGHT_MODE_BUTTONS)
 	{
 		if (nonVolatileSettings.displayBacklightPercentageOff > 0)
 		{
@@ -606,7 +667,7 @@ void menuDisplayTitle(const char *title)
 	displayDrawFastHLine(0, (MENU_HEADER_HEIGHT - 1), DISPLAY_SIZE_X, true);
 
 	displayThemeApply(THEME_ITEM_FG_MENU_NAME, THEME_ITEM_BG);
-	displayPrintCore(0, 3, title, FONT_SIZE_2, TEXT_ALIGN_CENTER, false);
+	displayPrintCore(0, 3, title, FONT_SIZE_1_BOLD, TEXT_ALIGN_CENTER, false);
 
 	displayThemeApply(fgItem, bgItem);
 }
@@ -648,12 +709,10 @@ void menuDisplayEntry(int loopOffset, int focusedItem, const char *entryText, in
 	}
 }
 
-// S6 1.3.29: Wipe Radio is in red text, and in another colour in night
-// mode, so that it stands out. Day: the day theme's error red. Night: gold, the only hue on the night
-// screen that is not a red (the night theme is reds and orange on black), dimmed for eyes adapted to the dark.
+// Wipe Radio is in the RED of the spec (2.3), by day and by night
 uint32_t menuWipeColour(void)
 {
-	return ((DAYTIME_CURRENT == NIGHT) ? 0xD0A000U : 0xFF5050U);
+	return ((DAYTIME_CURRENT == NIGHT) ? 0xFF5000U : 0xFF4D4DU);
 }
 
 // A list entry in Wipe Radio's colour; focused, the bar in that colour and the text in the background's.
@@ -680,6 +739,25 @@ void menuDisplayEntryWipe(int loopOffset, int focusedItem, const char *entryText
 	}
 	displayPrintCore(DISPLAY_X_POS_MENU_TEXT_OFFSET, (MENU_LIST_Y_POS_HIGHLIGHT + MENU_LIST_TEXT_Y_OFFSET + (line * MENU_LIST_ENTRY_HEIGHT)),
 			entryText, MENU_LIST_FONT, TEXT_ALIGN_LEFT, focused);
+	displayThemeResetToDefault();
+}
+
+// S6 1.5.2: a list entry with a small icon (up to 14 x 16 pixels, drawn 4 down) before its text; grey, on the bar in the background's colour
+void menuDisplayEntryIcon(int loopOffset, int focusedItem, const char *const *icon, const char *entryText)
+{
+	char buffer[SCREEN_LINE_BUFFER_SIZE + 2];
+	int row = ((menuDataGlobal.currentItemIndex + loopOffset) - menuListTop);
+
+	if ((row < 0) || (row >= MENU_MAX_DISPLAYED_ENTRIES))
+	{
+		return;
+	}
+
+	snprintf(buffer, sizeof(buffer), "  %s", entryText); // the icon's place
+	menuDisplayEntry(loopOffset, focusedItem, buffer, 0, THEME_ITEM_FG_MENU_ITEM, THEME_ITEM_COLOUR_NONE, THEME_ITEM_BG);
+
+	displayThemeApply(((focusedItem == menuDataGlobal.currentItemIndex) ? THEME_ITEM_BG : THEME_ITEM_FG_OPTIONS_VALUE_RO), THEME_ITEM_COLOUR_NONE);
+	uiHomeScreenDrawIcon(DISPLAY_X_POS_MENU_TEXT_OFFSET, (MENU_LIST_Y_POS_HIGHLIGHT + ((row + MENU_CENTERED_START_ITERATION_VALUE) * MENU_LIST_ENTRY_HEIGHT) + 4), icon);
 	displayThemeResetToDefault();
 }
 
@@ -994,7 +1072,7 @@ void menuDisplaySettingOption(const char *entryText, const char *valueText)
 	displayThemeApply(THEME_ITEM_FG_NOTIFICATION, THEME_ITEM_BG);
 	if (entryText)
 	{
-		displayPrintCore(0, DISPLAY_Y_POS_MENU_START - MENU_ENTRY_HEIGHT + DISPLAY_V_OFFSET + 2, entryText, FONT_SIZE_2, TEXT_ALIGN_CENTER, true);
+		displayPrintCore(0, DISPLAY_Y_POS_MENU_START - MENU_ENTRY_HEIGHT + DISPLAY_V_OFFSET + 2, entryText, FONT_SIZE_1_BOLD, TEXT_ALIGN_CENTER, true);
 	}
 #endif
 

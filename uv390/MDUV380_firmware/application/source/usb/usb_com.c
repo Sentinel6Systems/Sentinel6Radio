@@ -110,6 +110,8 @@ volatile int comRecvMMDVMIndexIn = 0;
 volatile int comRecvMMDVMIndexOut = 0;
 volatile int comRecvMMDVMFrameCount = 0;
 static bool flashingDMRIDs = false;
+static bool cpsHasWritten = false;      // S6 1.5.1: the CPS wrote to the flash since power-on
+static uint32_t cpsRequestAt = 0;       // S6 1.5.1: the last request (0: none)
 static s6FlashWrite_t preparedSectorRule = S6_FLASH_WRITE_REFUSE; // S6 1.3.56: the access map's rule for the prepared sector
 static bool channelsRewritten = false;
 static bool luczRewritten = false;
@@ -538,6 +540,15 @@ static bool addressInSegment(uint32_t address, uint32_t length, uint32_t segment
 	return ((offset <= segmentSize) && (length <= (segmentSize - offset)));
 }
 
+// S6 1.5.1: the settings in the memory must not be saved now: the CPS wrote its own to the flash (the radio restarts to
+// take them), or it is talking to the radio and may have changed the GPS mode for that time
+#define S6_CPS_QUIET_MS 10000U
+bool usbComHoldsSettings(void)
+{
+	return (cpsHasWritten || (previousGPSState >= GPS_MODE_ON_NMEA) ||
+			((cpsRequestAt != 0U) && ((uint32_t)(ticksGetMillis() - cpsRequestAt) < S6_CPS_QUIET_MS)));
+}
+
 void tick_com_request(void)
 {
 	switch (settingsUsbMode)
@@ -546,6 +557,7 @@ void tick_com_request(void)
 			if (com_request == 1)
 			{
 				s6WipeNoteActivity(); // S6 1.3.8
+				cpsRequestAt = (ticksGetMillis() | 1U);
 				TASK_LOCK_WRITE();
 				handleCPSRequest();
 				com_request = 0;
@@ -743,11 +755,12 @@ static void cpsHandleReadCommand(void)
 #if defined(PLATFORM_VARIANT_UV380_PLUS_10W)
 				radioInfo.features |= (1 << 3); // TYT project: this is the 10 W build
 #endif
+				radioInfo.features |= gpsReceiverFeatures(); // S6 1.5.2: bits 6 and 7; bit 5 is the DM32's
 				if (s6WipeIsLocked())
 				{
 					radioInfo.features = (radioInfo.features & (1 << 3)) | (1 << 4); // S6 1.3.5: locked after Wipe Radio (NO CODEPLUG); bits 0-2 mean nothing then
 				}
-				radioInfo.radioTime = (uint32_t)getRtcTime_custom(); // bit 5 stays 0 (reserved)
+				radioInfo.radioTime = (uint32_t)getRtcTime_custom();
 
 				length = sizeof(radioInfo);
 				memcpy((uint8_t *)&usbComSendBuf[3], &radioInfo, length);
@@ -1257,47 +1270,6 @@ static void cpsHandleCommand(void)
 				featureArenaRelease(FEATURE_ARENA_SPECTRUM_PROBE);
 			}
 			return;   /* NOT break -- see above */
-#if defined(ENABLE_FAST_SCAN)
-		case 0xB1: // DEV: the sweep's wide span and auto scroll.
-			//   [2]=action (0 = report, 1 = set runtime, 2 = set and persist),
-			//   [3]=flags: bit0 wide, bit1 autoScroll, [4]=step index 0..6 (>6 = leave alone),
-			//   [5]=dwell passes per window 1..32 (0 = leave alone).
-			//   Reply gains [7]=dwell passes.
-			//   Reply: [cmd, 0xB1, flags, spanBE(4)] -- span in 10 Hz units.
-			//
-			//   The wide span is selected with SK2 + UP on the radio, and SK2 is a BUTTON:
-			//   the keypad injector queues KEYS and BUTTONCHECK_DOWN() reads button state,
-			//   so this mode is otherwise unreachable on the dead-panel radio and could not
-			//   be verified from the host at all.
-			{
-				if (com_requestbuffer[2] != 0)
-				{
-					/* action 1 = runtime only, 2 = also persist. Persisting is opt-in
-					 * because the stored word packs sweepStepSizeIndex, which is only
-					 * valid while the sweep is running -- see uiVFOModeSweepSetModes(). */
-					uiVFOModeSweepSetModes(((com_requestbuffer[3] & 0x01) != 0),
-							((com_requestbuffer[3] & 0x02) != 0),
-							com_requestbuffer[4],
-							(com_requestbuffer[2] == 2),
-							com_requestbuffer[5]);
-				}
-
-				uint32_t span = uiVFOModeSweepSpan();
-
-				usbComSendBuf[0] = com_requestbuffer[0];
-				usbComSendBuf[1] = 0xB1;
-				usbComSendBuf[2] = (uint8_t)((uiVFOModeSweepIsWide() ? 0x01 : 0) |
-						(uiVFOModeSweepIsAutoScrolling() ? 0x02 : 0));
-				usbComSendBuf[3] = (uint8_t)((span >> 24) & 0xFF);
-				usbComSendBuf[4] = (uint8_t)((span >> 16) & 0xFF);
-				usbComSendBuf[5] = (uint8_t)((span >> 8) & 0xFF);
-				usbComSendBuf[6] = (uint8_t)(span & 0xFF);
-				usbComSendBuf[7] = uiVFOModeSweepDwellPasses();
-				hasToReply = true;
-				replyLength = 8;
-			}
-			return;   /* NOT break -- cpsHandleCommand appends a generic '-' after the switch */
-#endif
 		case 0xB0: // DEV: AM envelope capture. Request (10 B):
 			//   [2..5]=freq BE (10 Hz units), [6..7]=sample count BE,
 			//   [8]=rssi_ct_u override (0..7, anything else = leave 0x5A alone).
@@ -1393,18 +1365,6 @@ static void cpsHandleCommand(void)
 			usbComSendBuf[1] = 0xA6;
 			usbComSendBuf[2] = (uint8_t)((spectrumScanAnalogDwellMs >> 8) & 0xFF);
 			usbComSendBuf[3] = (uint8_t)(spectrumScanAnalogDwellMs & 0xFF);
-			hasToReply = true;
-			replyLength = 4;
-			return;   /* NOT break -- see above */
-		case 0xA8: // DEV: set the built-in VFO sweep step time in ms: [2..3] BE.
-			//        0 restores the stock 25 ms. Takes effect on the next sweep sample,
-			//        so 25 ms and a faster value can be compared live without reflashing.
-			spectrumSweepStepTimeMs = (uint16_t)((com_requestbuffer[2] << 8) |
-					com_requestbuffer[3]);
-			usbComSendBuf[0] = com_requestbuffer[0];
-			usbComSendBuf[1] = 0xA8;
-			usbComSendBuf[2] = (uint8_t)((spectrumSweepStepTimeMs >> 8) & 0xFF);
-			usbComSendBuf[3] = (uint8_t)(spectrumSweepStepTimeMs & 0xFF);
 			hasToReply = true;
 			replyLength = 4;
 			return;   /* NOT break -- see above */
@@ -1649,9 +1609,9 @@ static void cpsHandleCommand(void)
 			return;   /* NOT break -- see above */
 #endif
 #ifdef ENABLE_KEY_INJECTION
-		case 0x98: // DEV: write the settings (and VFOs) to flash now. On this platform the
-			//        firmware saves them only at power-off (settingsSaveIfNeeded() is a no-op
-			//        here), and the bench cannot power-cycle: a DFU reboot after this is the
+		case 0x98: // DEV: write the settings (and VFOs) to flash now.
+			//        settingsSaveIfNeeded() waits for a quiet radio;
+			//        this command does not. A DFU reboot after it is the
 			//        nearest thing to a power cycle for a settings-persistence check.
 			//        (0x9E is the flash-word programmer below; this once shadowed it.)
 			//        The save erases and rewrites two SPI-flash sectors (the settings and the
@@ -2008,6 +1968,10 @@ static void cpsHandleCommand(void)
 #endif
 
 
+			// S6 1.5.1: a transmission ends before the CPS screen opens
+			TASK_UNLOCK_WRITE();
+			menuTxScreenEndCall();
+			TASK_LOCK_WRITE();
 			// Show CPS screen
 			menuSystemPushNewMenu(UI_CPS);
 			break;
@@ -2190,9 +2154,6 @@ static void cpsHandleCommand(void)
 						break;
 					case 7:
 						memcpy(&uiDataGlobal.dateTimeSecs, (uint8_t *)&com_requestbuffer[3], sizeof(uint32_t));// update date with data from the CPS
-#if ! defined(PLATFORM_GD77S)
-						daytimeThemeChangeUpdate(true);
-#endif
 #if defined(PLATFORM_MD9600) || defined(PLATFORM_MDUV380) || defined(PLATFORM_MD380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 						setRtc_custom(uiDataGlobal.dateTimeSecs);
 #endif
@@ -2305,6 +2266,7 @@ static void handleCPSRequest(void)
 			cpsHandleReadCommand();
 			break;
 		case 'X'://W
+			cpsHasWritten = true;
 			cpsHandleWriteCommand();
 			break;
 		case 'W': // Fake write

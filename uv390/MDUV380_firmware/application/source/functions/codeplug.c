@@ -41,6 +41,7 @@
 #if defined(ENABLE_SPDR)
 #include <stddef.h>
 #include "functions/s6_spdr_channel.h"
+#include "functions/s6_shown.h"
 #endif
 #if defined(ENABLE_SPDR)
 _Static_assert(offsetof(CodeplugChannel_t, chMode) == S6_SPDR_REC_MODE, "SPDR: byte 24");
@@ -89,7 +90,6 @@ const int CODEPLUG_ADDR_APRS_CONFIGS = 0x1588;// Address of start of APRS config
 int codeplugChannelsPerZone = 16;
 
 const int VFO_FREQ_STEP_TABLE[8] = {250,500,625,1000,1250,2500,3000,5000};
-const int VFO_SWEEP_SCAN_RANGE_SAMPLE_STEP_TABLE[7] = {78,157,313,625, 1250,2500,5000};
 
 
 const int CODEPLUG_MAX_VARIABLE_SQUELCH = 21U;
@@ -489,7 +489,7 @@ struct
 		// LibreDMR_flag1
 		{ _getLDMRFlag1, CODEPLUG_CHANNEL_LIBREDMR_FLAG1_OPTIONAL_DMRID,      7 }, // CHANNEL_FLAG_OPTIONAL_DMRID
 		{ _getLDMRFlag1, CODEPLUG_CHANNEL_LIBREDMR_FLAG1_NO_BEEP,             6 }, // CHANNEL_FLAG_NO_BEEP,
-		{ _getLDMRFlag1, CODEPLUG_CHANNEL_LIBREDMR_FLAG1_NO_ECO,              5 }, // CHANNEL_FLAG_NO_ECO,
+		// bit #5, a channel without Batt Saver: gone in S6 1.5.2, not read
 		{ _getLDMRFlag1, CODEPLUG_CHANNEL_LIBREDMR_FLAG1_OUT_OF_BAND,         4 }, // CHANNEL_FLAG_OUT_OF_BAND,
 		{ _getLDMRFlag1, CODEPLUG_CHANNEL_LIBREDMR_FLAG1_USE_LOCATION,        3 }, // CHANNEL_FLAG_USE_LOCATION
 		{ _getLDMRFlag1, CODEPLUG_CHANNEL_LIBREDMR_FLAG1_FORCE_DMO,           2 }, // CHANNEL_FLAG_FORCE_DMO
@@ -565,7 +565,7 @@ void codeplugChannelGetDataWithOffsetAndLengthForIndex(int index, CodeplugChanne
 // 39-41) is ignored and its flag cleared in RAM: the radio's Radio ID is used. The ID shares its bytes with the key
 // choice, so that one becomes "TX Key" (0). S6 1.3.5: such a channel can still have its own key. The CPS puts it in
 // record byte 42 (_UNUSED_2) with a marked coding, because old values of that byte are not to be trusted:
-// 0xA1..0xAC = Key 1..12, any other value = clear (S6 1.3.25: no radio-wide TX key; 0xAF, the CPS's "clear", too).
+// 0xA1..0xAC = Key 1..12, 0xAF = clear. Any other value is a damaged record: "No Key".
 // 1.3.52: the VFOs too (before, a VFO record with the flag set kept the flag).
 static void s6OwnIdDrop(CodeplugChannel_t *channelBuf)
 {
@@ -574,7 +574,7 @@ static void s6OwnIdDrop(CodeplugChannel_t *channelBuf)
 		uint8_t mark = channelBuf->_UNUSED_2;
 
 		codeplugChannelSetFlag(channelBuf, CHANNEL_FLAG_OPTIONAL_DMRID, 0);
-		channelBuf->encrypt = (((mark >= 0xA1) && (mark <= 0xAC)) ? (uint8_t)(mark - 0xA0) : ((mark == 0xAF) ? 0xFF : 0));
+		channelBuf->encrypt = s6ChannelKeyFromOwnIdMark(mark);
 	}
 }
 
@@ -582,6 +582,7 @@ void codeplugChannelGetDataForIndex(int index, CodeplugChannel_t *channelBuf)
 {
 	// Read the whole channel
 	codeplugChannelGetDataWithOffsetAndLengthForIndex(index, channelBuf, 0, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE);
+	uint8_t s6StoredType = channelBuf->chMode;
 #if defined(ENABLE_SPDR)
 	// SPDR (R1, R45, R67): type 2 marked in RAM at once, the channel's own ID ignored, TOT capped
 	bool s6Spdr = s6SpdrChannelLoad((uint8_t *)channelBuf, channelBuf->chMode, &channelBuf->NOT_IN_CODEPLUG_flag);
@@ -602,6 +603,7 @@ void codeplugChannelGetDataForIndex(int index, CodeplugChannel_t *channelBuf)
 	channelBuf->NOT_IN_CODEPLUG_CALCULATED_DISTANCE_X10 = -1;
 
 	s6OwnIdDrop(channelBuf); // no own Radio ID (see s6OwnIdDrop)
+	channelBuf->encrypt = s6ChannelKeyForType(s6StoredType, channelBuf->encrypt); // a damaged type reads as "No Key"
 
 	// Sanity check the sql value, because its not used by the official firmware and may contain random value e.g. 255
 	if (channelBuf->sql > 21)
@@ -1129,9 +1131,7 @@ void codeplugGetBootScreenData(char *line1, char *line2, uint8_t *displayType)
 void codeplugGetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber)
 {
 	EEPROM_Read(CODEPLUG_ADDR_VFO_A_CHANNEL + (CODEPLUG_CHANNEL_DATA_STRUCT_SIZE * (int)VFONumber), (uint8_t *)vfoBuf, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE);
-#if defined(ENABLE_SPDR)
 	uint8_t s6RawVfoType = vfoBuf->chMode;
-#endif
 
 	// Convert the the legacy codeplug tx and rx freq values into normal integers
 	vfoBuf->chMode = (vfoBuf->chMode == 0) ? RADIO_MODE_ANALOG : RADIO_MODE_DIGITAL;
@@ -1145,6 +1145,7 @@ void codeplugGetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber)
 #endif
 	vfoBuf->NOT_IN_CODEPLUG_CALCULATED_DISTANCE_X10 = -1;
 	s6OwnIdDrop(vfoBuf); // S6 1.3.52: no own Radio ID on a VFO either
+	vfoBuf->encrypt = s6ChannelKeyForType(s6RawVfoType, vfoBuf->encrypt); // a damaged type reads as "No Key"
 
 	if (vfoBuf->sql > 21U)
 	{
@@ -1152,7 +1153,7 @@ void codeplugGetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber)
 	}
 }
 
-void codeplugSetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber)
+bool codeplugSetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber)
 {
 	CodeplugChannel_t tmpChannel;
 
@@ -1160,7 +1161,16 @@ void codeplugSetVFO_ChannelData(CodeplugChannel_t *vfoBuf, Channel_t VFONumber)
 
 	codeplugConvertChannelInternalToCodeplug(&tmpChannel, vfoBuf);
 
-	EEPROM_Write(CODEPLUG_ADDR_VFO_A_CHANNEL + (CODEPLUG_CHANNEL_DATA_STRUCT_SIZE * (int)VFONumber), (uint8_t *)&tmpChannel, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE);
+	// S6 1.5.1: the flash is not written with what it holds
+	CodeplugChannel_t stored;
+	int address = CODEPLUG_ADDR_VFO_A_CHANNEL + (CODEPLUG_CHANNEL_DATA_STRUCT_SIZE * (int)VFONumber);
+
+	if ((EEPROM_Read(address, (uint8_t *)&stored, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE) == false) ||
+			(memcmp(&stored, &tmpChannel, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE) != 0))
+	{
+		return EEPROM_Write(address, (uint8_t *)&tmpChannel, CODEPLUG_CHANNEL_DATA_STRUCT_SIZE);
+	}
+	return true;
 }
 
 void codeplugConvertChannelInternalToCodeplug(CodeplugChannel_t *codeplugChannel, CodeplugChannel_t *internalChannel)
@@ -1498,6 +1508,12 @@ int16_t codeplugSetLastUsedChannelInZone(int zoneNum, int16_t channelNum)
 	int offset = SAFE_MIN(zoneNum, (CODEPLUG_ALL_ZONES_MAX - 1));
 	uint8_t *p = (uint8_t *)&lastUsedChannelInZoneData[offset];
 
+	// S6 1.5.1: the same channel again is no change to write
+	if ((zoneNum >= 0) ? (*p == (uint8_t)channelNum) : (*((int16_t *)p) == (channelNum - 1)))
+	{
+		return channelNum;
+	}
+
 	if (zoneNum >= 0) // Channels 0..79
 	{
 		*p = (uint8_t)channelNum;
@@ -1528,11 +1544,11 @@ bool codeplugSaveLastUsedChannelInZone(void)
 #if ! defined(PLATFORM_RD5R)
 	if (lastUsedChannelInZoneHasChanged)
 	{
-		uint8_t header[4] = { 'L', 'U', 'C', 'Z' };
+		// S6 1.5.1: the mark "LUCZ" and the channels go in one write: they are in the same sector
+		uint8_t block[4 + sizeof(lastUsedChannelInZoneData)] = { 'L', 'U', 'C', 'Z' };
 
-		lastUsedChannelInZoneHasChanged = ! (EEPROM_Write(CODEPLUG_ADDR_LUCZ, (uint8_t *)&header, 4) &&
-				EEPROM_Write(CODEPLUG_ADDR_LUCZ + 4,
-						(uint8_t *)&lastUsedChannelInZoneData, sizeof(lastUsedChannelInZoneData)));
+		memcpy(&block[4], lastUsedChannelInZoneData, sizeof(lastUsedChannelInZoneData));
+		lastUsedChannelInZoneHasChanged = ! EEPROM_Write(CODEPLUG_ADDR_LUCZ, block, sizeof(block));
 
 		return !lastUsedChannelInZoneHasChanged;
 	}

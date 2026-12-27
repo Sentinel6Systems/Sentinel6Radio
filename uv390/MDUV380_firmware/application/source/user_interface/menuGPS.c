@@ -1541,19 +1541,6 @@ static void handleEvent(uiEvent_t *ev)
 			isDirty = true;
 		}
 	}
-	else if ((KEYCHECK_SHORTUP(ev->keys, KEY_GREEN) && BUTTONCHECK_DOWN(ev, BUTTON_SK2))
-#if defined(PLATFORM_MD9600) || defined(CPU_MK22FN512VLL12)
-			// Let the operator to set the GPS power status to GPS_MODE_ON only, on longpress GREEN (A/B mic button also).
-			|| (KEYCHECK_LONGDOWN(ev->keys, KEY_GREEN) && (SETTINGS_GPS_MODE_GET(nonVolatileSettings) > GPS_NOT_DETECTED) && (SETTINGS_GPS_MODE_GET(nonVolatileSettings) < GPS_MODE_ON))
-#endif
-	)
-	{
-		gpsSetEnabled(true);
-	}
-	else if (KEYCHECK_SHORTUP(ev->keys, KEY_RED) && BUTTONCHECK_DOWN(ev, BUTTON_SK2))
-	{
-		gpsSetEnabled(false);
-	}
 	else if (KEYCHECK_SHORTUP(ev->keys, KEY_RED))
 	{
 		menuSystemPopPreviousMenu();
@@ -1561,6 +1548,10 @@ static void handleEvent(uiEvent_t *ev)
 	else if (KEYCHECK_SHORTUP_NUMBER(ev->keys) && (BUTTONCHECK_DOWN(ev, BUTTON_SK2)))
 	{
 		saveQuickkeyMenuIndex(ev->keys.key, menuSystemGetCurrentMenuNumber(), menuDataGlobal.currentItemIndex, 0);
+	}
+	else
+	{
+		keyPressDoesNothing(ev); // S6 1.5.2
 	}
 
 	eventHanderExit:

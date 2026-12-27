@@ -32,6 +32,7 @@
 #include "functions/settings.h"
 #include "functions/sound.h"
 #include "functions/rxPowerSaving.h"
+#include "functions/s6_mic_hold.h"
 #include "interfaces/interrupts.h"
 
 
@@ -101,6 +102,7 @@ const int16_t MELODY_ACK_BEEP[] = { 440, 120, 660, 120, 880, 120, -1, -1 };
 const int16_t MELODY_NACK_BEEP[] = { 494, 120, 466, 120, -1, -1 };
 const int16_t MELODY_ERROR_BEEP[] = { 440, 30, 0, 30, 440, 30, 0, 30, 440, 30, -1, -1 };
 const int16_t MELODY_TX_TIMEOUT_BEEP[] = { 440, 60, 494, 60, 440, 60, 494, 60, 440, 60, 494, 60, 440, 60, 494, 60, -1, -1 };
+const int16_t MELODY_TOT_WARNING[] = { 600, 60, -1, -1 }; // S6 1.5.1: the key click's sound, but its own tone: Key Beep Off does not silence it
 const int16_t MELODY_DMR_TX_START_BEEP[] = { 800, 50, -1, -1 };
 const int16_t MELODY_DMR_TX_STOP_BEEP[] = { 500, 50, -1, -1 };
 // TYT project: talk permit tone once the transmitter is on the air, DMR and analog: two short beeps and a longer
@@ -141,6 +143,8 @@ volatile float dmrRxAGCrxPeakAverage = DMR_RX_AGC_DEFAULT_PEAK_SAMPLES;
 static volatile uint32_t dmrRxAGCpeakRx = 0;
 static const uint32_t DMR_RX_AGC_PEAK_SAMPLES_WINDOW_AVERAGE_SIZE = 100;
 static float dmrRxAgcGain = 1.0;
+static volatile bool fixedLoudness = false; // S6 1.5.2: the power-on tone sounds
+static s6MicHold_t s6MicHold; // S6 1.5.1: when the microphone gives silence (functions/s6_mic_hold.h)
 static int16_t AGC_SETTINGS_LUT[] = { 1,2,4,8,16,32,64,128 };
 
 uint8_t audioAmpGetStatus(void)
@@ -195,19 +199,54 @@ bool audioAmpIsMuted(void)
 	return ((audioAmpStatusBitfield & AUDIO_AMP_STATE_MUTED) != 0);
 }
 
+// S6 1.5.1: every change of melody_play passes here, in the caller's critical section: while a tone sounds the microphone
+// is silent. The 1750 Hz tone is the one meant to be sent. S6 1.5.2: the low battery warning leaves the voice on.
+static void s6MicHoldMelodyChanges(const int16_t *next)
+{
+	fixedLoudness = false; // S6 1.5.2: only the power-on tone has it, soundPlayPowerOnTone()
+	s6MicHoldTone(&s6MicHold, ticksGetMillis(), ((next != NULL) && (next != MELODY_1750) && (next != MELODY_LOW_BATTERY)), (next == MELODY_TX_PERMIT));
+}
+
+// S6 1.5.1: PTT pressed (TX screen, before the transmission starts)
+void soundMicHoldStart(bool toneComes, uint32_t toneDelayMs)
+{
+	taskENTER_CRITICAL();
+	s6MicHoldStart(&s6MicHold, ticksGetMillis(), toneComes, toneDelayMs);
+	taskEXIT_CRITICAL();
+}
+
+// S6 1.5.1: every tick of the TX screen: false once PTT was let go or the TOT is over
+void soundMicHoldPtt(bool held)
+{
+	s6MicHoldPtt(&s6MicHold, held);
+}
+
+// S6 1.5.2: HR-C6000 interrupt, before soundReceiveData(): an SPDR call's voice starts ms from now
+void soundMicHoldFor(uint32_t ms)
+{
+	s6MicHoldFor(&s6MicHold, ticksGetMillis(), ms);
+}
+
+// S6 1.5.1: true while the microphone gives silence (FM: the chip's microphone input is off, menuTxScreenMicTick)
+bool soundMicHoldIsOn(void)
+{
+	return s6MicHoldSilent(&s6MicHold, ticksGetMillis());
+}
+
 void soundSetMelody(const int16_t *melody)
 {
 	rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
 
 
 	if ((melody == NULL) ||
-			((codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_NO_BEEP) == 0) &&
+			((codeplugChannelGetFlag((CodeplugChannel_t *)uiChannelModeShownData(), CHANNEL_FLAG_NO_BEEP) == 0) &&
 					((settingsIsOptionBitSet(BIT_KEY_BEEP_OFF) && // S6 1.3.47: Key Beep off stops every key click (was Prompt No Keys)
 							((melody == MELODY_KEY_BEEP) || (melody == MELODY_KEY_LONG_BEEP))) == false)))
 	{
 		taskENTER_CRITICAL();
 		sine_beep_freq = 0;
 		sine_beep_duration = 0;
+		s6MicHoldMelodyChanges(melody);
 		melody_play = (int16_t *)melody;
 		melody_idx = 0;
 		soundResetDMRRxAGCGain();
@@ -224,11 +263,35 @@ void soundSetMelodyAlways(const int16_t *melody)
 	taskENTER_CRITICAL();
 	sine_beep_freq = 0;
 	sine_beep_duration = 0;
+	s6MicHoldMelodyChanges(melody);
 	melody_play = (int16_t *)melody;
 	melody_idx = 0;
 	soundResetDMRRxAGCGain();
 	isInDelayedStart = false;
 	taskEXIT_CRITICAL();
+}
+
+// S6 1.5.2: the power-on tone (or the CPS boot tune) always has the same modest loudness, whatever the volume knob,
+// Beep Volume or No Beep say (spec 5.1 no. 4): as with the knob in the middle and the standard Beep Volume.
+#define POWER_ON_TONE_GAIN      0
+#define POWER_ON_TONE_DIVIDER   4
+
+void soundPlayPowerOnTone(const int16_t *melody)
+{
+	HRC6000SetDmrRxGain(POWER_ON_TONE_GAIN);
+	soundSetMelodyAlways(melody);
+	fixedLoudness = true;
+}
+
+bool soundPowerOnToneIsOn(void)
+{
+	return fixedLoudness;
+}
+
+// S6 1.5.2: the gain of the speaker: the volume knob's, but not while the power-on tone sounds
+int8_t soundGetVolumeGain(void)
+{
+	return (fixedLoudness ? POWER_ON_TONE_GAIN : getVolumeControl());
 }
 
 void soundCreateSong(const uint8_t *melody)
@@ -431,6 +494,7 @@ bool soundReceiveData(void)
 	{
 		return false;
 	}
+	s6MicHoldMicOpens(&s6MicHold, ticksGetMillis()); // S6 1.5.1
     isSending = false;
     isReceiving = true;
 	soundStartDMA();
@@ -439,13 +503,15 @@ bool soundReceiveData(void)
 
 void soundReceiveRefillData(uint32_t bufNum)
 {
+	bool silent = s6MicHoldSilent(&s6MicHold, ticksGetMillis()); // S6 1.5.1: the microphone hold (functions/s6_mic_hold.h)
+
 	if (wavbuffer_count <= (WAV_BUFFER_COUNT - 2))
 	{
 		for(int j = 0; j < 2; j++)
 		{
 			for (int i = 0; i < (WAV_BUFFER_SIZE / 2); i++)
 			{
-				swapper.byte16 = i2s_Rx_Buffer[bufNum][j][i * 2];             // only use the Left Channel of the Mic Audio. Right Channel contains a duplicate.
+				swapper.byte16 = (silent ? 0 : i2s_Rx_Buffer[bufNum][j][i * 2]); // only use the Left Channel of the Mic Audio. Right Channel contains a duplicate.
 				audioAndHotspotDataBuffer.wavbuffer[wavbuffer_write_idx][(2 * i) + 1] = swapper.bytes8[1];
 				audioAndHotspotDataBuffer.wavbuffer[wavbuffer_write_idx][2 * i] = swapper.bytes8[0];
 
@@ -616,7 +682,7 @@ static void soundBeepTaskFunction(void *data)
 				{
 					for (int i = 0; i < 16; i++)
 					{
-						swapper.byte16 = ((int)sine_beep16[beep_idx]) >> soundBeepVolumeDivider;
+						swapper.byte16 = ((int)sine_beep16[beep_idx]) >> (fixedLoudness ? POWER_ON_TONE_DIVIDER : soundBeepVolumeDivider);
 						task_spi_sound[(2 * i) + 1] = swapper.bytes8[0];// low byte
 						task_spi_sound[2 * i] = swapper.bytes8[1];// high byte
 

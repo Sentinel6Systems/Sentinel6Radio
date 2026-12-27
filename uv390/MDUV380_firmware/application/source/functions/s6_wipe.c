@@ -104,6 +104,47 @@ void s6WipeNoteSectorWrite(uint32_t addr)
 	}
 }
 
+// Erases a sector and checks that it is blank (3 tries). False: the sector is not blank. The caller's lock is off.
+#define S6_ERASE_TRIES 3
+static bool s6EraseChecked(uint32_t addr)
+{
+	uint8_t page[256];
+
+	for (int i = 0; i < S6_ERASE_TRIES; i++)
+	{
+		bool blank = SPI_Flash_eraseSector(addr);
+
+		for (uint32_t p = 0; blank && (p < 4096U); p += sizeof(page))
+		{
+			SPI_Flash_read(addr + p, page, sizeof(page));
+			for (unsigned int b = 0; b < sizeof(page); b++)
+			{
+				blank = (blank && (page[b] == 0xFF));
+			}
+		}
+		if (blank)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// A sector of old data: when it cannot be erased, zeros over it: the data are gone all the same
+static void s6EraseData(uint32_t addr)
+{
+	if (s6EraseChecked(addr) == false)
+	{
+		uint8_t zeros[256];
+
+		memset(zeros, 0, sizeof(zeros));
+		for (uint32_t p = 0; p < 4096U; p += sizeof(zeros))
+		{
+			SPI_Flash_writePage(addr + p, zeros);
+		}
+	}
+}
+
 // ---- the mark ----
 static void s6MarkRead(uint8_t *page)
 {
@@ -137,7 +178,7 @@ void s6WipeRequest(void)
 	static const uint8_t start[5] = { 'S', '6', 'W', 'P', S6_MARK_SET };
 	uint8_t page[256];
 
-	SPI_Flash_eraseSector(S6_WIPE_MARK_ADDR);
+	(void)s6EraseChecked(S6_WIPE_MARK_ADDR);
 	s6MarkSet(S6_MARK_O_MAGIC, start, sizeof(start));
 	s6MarkRead(page);
 	if (s6MarkValid(page))
@@ -230,12 +271,12 @@ static void s6WipeRun(const uint8_t *markPage)
 		// Step 1: the keys.
 		for (unsigned int i = 0; i < (sizeof(S6_KEY_SECTORS) / sizeof(S6_KEY_SECTORS[0])); i++)
 		{
-			SPI_Flash_eraseSector(S6_KEY_SECTORS[i]);
+			s6EraseData(S6_KEY_SECTORS[i]);
 		}
 		// S6 1.3.62: Last Heard (other people's IDs and positions), above 1 MB: erased with the keys
 		for (uint32_t a = S6_LH_FLASH_ADDR; a < (S6_LH_FLASH_ADDR + S6_LH_FLASH_SIZE); a += 4096U)
 		{
-			SPI_Flash_eraseSector(a);
+			s6EraseData(a);
 		}
 
 		// Step 2: settings, codeplug, ID database, voice prompts.
@@ -245,7 +286,7 @@ static void s6WipeRun(const uint8_t *markPage)
 
 			if (s6SectorInArea(sector))
 			{
-				SPI_Flash_eraseSector(sector * 4096U);
+				s6EraseData(sector * 4096U);
 			}
 			if (percent != lastPercent)
 			{
@@ -269,7 +310,7 @@ static void s6WipeRun(const uint8_t *markPage)
 		{
 			if (erasedNow == false)
 			{
-				SPI_Flash_eraseSector(sector * 4096U);
+				s6EraseData(sector * 4096U);
 			}
 			s6FillSector(sector * 4096U);
 		}
@@ -319,13 +360,13 @@ static void s6Cleanup(const uint8_t *bitmap)
 	{
 		if (s6SectorInArea(sector) && ((bitmap[sector >> 3] & (1U << (sector & 7U))) == 0))
 		{
-			SPI_Flash_eraseSector(sector * 4096U);
+			(void)s6EraseChecked(sector * 4096U);
 		}
 	}
 	// The mark is first overwritten with zeros, then erased: an erase cut short can then not
 	// leave something that still reads as a mark.
 	s6MarkSet(S6_MARK_O_MAGIC, zeros, sizeof(zeros));
-	SPI_Flash_eraseSector(S6_WIPE_MARK_ADDR);
+	(void)s6EraseChecked(S6_WIPE_MARK_ADDR);
 	NVIC_SystemReset();
 }
 

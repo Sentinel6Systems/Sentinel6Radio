@@ -96,6 +96,8 @@ _Static_assert((YBOX - 2) >= NOTIFICATION_BAND_Y0, "bar popup starts above the s
 _Static_assert((YBOX + INNERBOX_H) <= (NOTIFICATION_BAND_Y0 + NOTIFICATION_BAND_ROWS), "bar popup ends below the saved band");
 #endif
 
+#define NOTIFICATION_KEEP_MS    50U // a box held on the screen: gone this long after it is let go
+
 typedef struct
 {
 	bool                         visible;
@@ -398,6 +400,19 @@ void uiNotificationRefresh(void)
 bool uiNotificationHasTimedOut(void)
 {
 	return (notificationData.visible && ticksTimerHasExpired(&notificationData.hideTimer));
+}
+
+// The box shown stays. held: the first msTimeout run out as they are, then it stays as long as this is called
+void uiNotificationKeep(uint32_t msTimeout, bool held)
+{
+	if (held == false)
+	{
+		ticksTimerStart(&notificationData.hideTimer, msTimeout);
+	}
+	else if (ticksTimerRemaining(&notificationData.hideTimer) < NOTIFICATION_KEEP_MS)
+	{
+		ticksTimerStart(&notificationData.hideTimer, NOTIFICATION_KEEP_MS);
+	}
 }
 
 bool uiNotificationIsVisible(void)

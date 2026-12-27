@@ -62,6 +62,7 @@ extern USB_DMA_NONINIT_DATA_ALIGN(USB_DATA_ALIGN_SIZE) uint8_t usbComSendBuf[COM
 extern bool isCompressingAMBE;
 
 void tick_com_request(void);
+bool usbComHoldsSettings(void); // S6 1.5.1
 void send_packet(uint8_t val_0x82, uint8_t val_0x86, int ram);
 void send_packet_big(uint8_t val_0x82, uint8_t val_0x86, int ram1, int ram2);
 void add_to_commbuffer(uint8_t value);

@@ -114,13 +114,6 @@ typedef struct
    const char hold[LANGUAGE_TEXTS_LENGTH];
    const char pause[LANGUAGE_TEXTS_LENGTH];
    const char list_empty[LANGUAGE_TEXTS_LENGTH];
-   const char delete_contact_qm[LANGUAGE_TEXTS_LENGTH];
-   const char contact_deleted[LANGUAGE_TEXTS_LENGTH];
-   const char contact_used[LANGUAGE_TEXTS_LENGTH];
-   const char in_tg_list[LANGUAGE_TEXTS_LENGTH];
-   const char select_tx[LANGUAGE_TEXTS_LENGTH];
-   const char edit_contact[LANGUAGE_TEXTS_LENGTH];
-   const char delete_contact[LANGUAGE_TEXTS_LENGTH];
    const char group_call[LANGUAGE_TEXTS_LENGTH];
    const char all_call[LANGUAGE_TEXTS_LENGTH];
    const char tone_scan[LANGUAGE_TEXTS_LENGTH];

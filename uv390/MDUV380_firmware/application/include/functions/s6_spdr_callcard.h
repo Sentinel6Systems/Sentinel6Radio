@@ -11,6 +11,12 @@
  *   a packet of it with "no fix"             NO_FIX    "Caller: No Fix"
  *   the over ended and no packet of it came  NONE      "No Location"
  * After the over the card stays S6_CC_SHOW_MS. A packet whose call was not heard shows its caller for the same time.
+ *
+ * S6 1.5.1 (the SPDR protocol, section 9.3): the packet carries no rate, so one that comes before its
+ * call waits. The call plays: the packet is its position. The call is refused for its rate: the packet is dropped, nothing
+ * is shown. Neither within S6_CC_WAIT_MS (the call was not heard): the packet's caller is shown from then on.
+ * When something else comes in that time (another caller, another channel, a transmission) the packet goes to Last Heard
+ * only (s6CcLone). A channel change drops what is shown (s6CcForget).
  * RAM only here; Last Heard records the caller and the position (functions/s6_lastheard_radio.c).
  */
 #ifndef S6_SPDR_CALLCARD_H
@@ -21,6 +27,7 @@
 #include <string.h>
 
 #define S6_CC_SHOW_MS  10000U
+#define S6_CC_WAIT_MS  3000U    // longer than a late entry takes, with one burst lost too (2.2 s after the packet)
 
 typedef enum { S6_CC_POS_PENDING = 0, S6_CC_POS_FIX, S6_CC_POS_NO_FIX, S6_CC_POS_NONE } s6CcPos_t;
 
@@ -35,6 +42,23 @@ typedef struct
 	int32_t  latE7, lonE7;
 	uint32_t endMs;
 	uint32_t seq;         // counts every change of what is shown
+	uint32_t calls;       // 1.5.1: counts the calls shown (a packet without its call too)
+	struct
+	{
+		bool     have;
+		uint8_t  pos;
+		uint8_t  v0[8];
+		uint32_t src;
+		int32_t  latE7, lonE7;
+		uint32_t ms;
+	} wait;               // 1.5.1: a packet whose call has not played yet; not shown
+	struct
+	{
+		bool     have;
+		uint8_t  pos;
+		uint32_t src;
+		int32_t  latE7, lonE7;
+	} lone;               // 1.5.1: a packet that is not shown any more, for Last Heard (s6CcLoneTake)
 } s6Cc_t;
 
 typedef struct
@@ -59,16 +83,98 @@ static inline bool s6CcSameV0(const s6Cc_t *c, const uint8_t v0[8])
 #endif
 }
 
+// Nothing of the shown call is kept; the waiting packet stays
+static inline void s6CcClearShown(s6Cc_t *c)
+{
+	c->live = false;
+	c->after = false;
+	c->privateCall = false;
+	c->pos = 0;
+	memset(c->v0, 0, sizeof(c->v0));
+	c->src = 0;
+	c->latE7 = 0;
+	c->lonE7 = 0;
+	c->endMs = 0;
+}
+
+static inline void s6CcWaitDrop(s6Cc_t *c)
+{
+	memset(&c->wait, 0, sizeof(c->wait));
+}
+
+// The waiting packet becomes the shown call's position
+static inline void s6CcWaitTake(s6Cc_t *c)
+{
+	c->pos = c->wait.pos;
+	c->latE7 = c->wait.latE7;
+	c->lonE7 = c->wait.lonE7;
+	s6CcWaitDrop(c);
+}
+
+// The waiting packet will not be shown: its caller goes to Last Heard
+static inline void s6CcWaitRelease(s6Cc_t *c)
+{
+	if (c->wait.have)
+	{
+		c->lone.have = true;
+		c->lone.pos = c->wait.pos;
+		c->lone.src = c->wait.src;
+		c->lone.latE7 = c->wait.latE7;
+		c->lone.lonE7 = c->wait.lonE7;
+	}
+	s6CcWaitDrop(c);
+}
+
+static inline bool s6CcLoneTake(s6Cc_t *c, s6CcView_t *out)
+{
+	bool have = c->lone.have;
+
+	if (have)
+	{
+		out->live = false;
+		out->privateCall = false;
+		out->src = c->lone.src;
+		out->pos = (s6CcPos_t)c->lone.pos;
+		out->latE7 = c->lone.latE7;
+		out->lonE7 = c->lone.lonE7;
+	}
+	memset(&c->lone, 0, sizeof(c->lone));
+	return have;
+}
+
+// Does the card go? After the scan's short looks at the priority channel ("sampled") the receiver is back (the card
+// stays, unless it is a caller of that look) or stayed there for a call (the card is that call's when something new came)
+static inline bool s6SpdrCardMustGo(bool otherChannel, bool sampled, bool newCard)
+{
+	return ((sampled && newCard) ? (otherChannel == false) : otherChannel);
+}
+
+// The channel changed: nothing heard on the last one is shown on this one
+static inline void s6CcForget(s6Cc_t *c)
+{
+	bool shown = (c->live || c->after);
+
+	s6CcClearShown(c);
+	s6CcWaitRelease(c);
+	if (shown)
+	{
+		c->seq++;
+	}
+}
+
 // Each pass of the receiver's task while a call plays: its caller and V0
 static inline void s6CcPlaying(s6Cc_t *c, uint32_t src, bool privateCall, const uint8_t v0[8])
 {
 	if (s6CcSameV0(c, v0) == false)
 	{
-		uint32_t seq = c->seq;
-
-		memset(c, 0, sizeof(*c)); // another call: nothing of the one before is kept
-		c->seq = seq;
+		s6CcClearShown(c); // another call: nothing of the one before is kept
+		c->calls++;
 		memcpy(c->v0, v0, 8);
+		if (c->wait.have && (memcmp(c->wait.v0, v0, 8) == 0))
+		{
+			s6CcWaitTake(c);
+		}
+		s6CcWaitRelease(c); // another caller's: that call was not heard
 	}
 	else if (c->live && (c->src == src) && (c->privateCall == privateCall))
 	{
@@ -93,10 +199,19 @@ static inline void s6CcNotPlaying(s6Cc_t *c, uint32_t now)
 	}
 	else if (c->after && ((uint32_t)(now - c->endMs) > S6_CC_SHOW_MS))
 	{
-		uint32_t seq = c->seq;
-
-		memset(c, 0, sizeof(*c)); // its time is up
-		c->seq = seq + 1U;
+		s6CcClearShown(c); // its time is up
+		c->seq++;
+	}
+	if (c->wait.have && ((uint32_t)(now - c->wait.ms) >= S6_CC_WAIT_MS))
+	{
+		s6CcClearShown(c); // the packet's call was not heard: its caller is shown from now
+		memcpy(c->v0, c->wait.v0, 8);
+		c->src = c->wait.src;
+		c->after = true;
+		c->endMs = now;
+		s6CcWaitTake(c);
+		c->seq++;
+		c->calls++;
 	}
 }
 
@@ -107,18 +222,22 @@ static inline void s6CcPacket(s6Cc_t *c, uint32_t now, const uint8_t v0[8], uint
 
 	if (s6CcSameV0(c, v0) == false)
 	{
-		uint32_t seq = c->seq;
-
 		if (c->live)
 		{
 			return; // a packet of another call while one plays: not shown
 		}
-		memset(c, 0, sizeof(*c)); // a packet whose call is not (yet) heard: its caller is shown from now
-		c->seq = seq;
-		memcpy(c->v0, v0, 8);
-		c->after = true;
-		c->endMs = now;
-		c->src = src;
+		if ((c->wait.have == false) || (memcmp(c->wait.v0, v0, 8) != 0))
+		{
+			s6CcWaitRelease(c); // another caller's
+			c->wait.ms = now; // the resend after the terminator does not start the time again
+		}
+		c->wait.have = true; // its call has not played (yet)
+		memcpy(c->wait.v0, v0, 8);
+		c->wait.src = src;
+		c->wait.pos = pos;
+		c->wait.latE7 = (fix ? latE7 : 0);
+		c->wait.lonE7 = (fix ? lonE7 : 0);
+		return;
 	}
 	else if ((c->pos == pos) && (c->latE7 == (fix ? latE7 : 0)) && (c->lonE7 == (fix ? lonE7 : 0)))
 	{

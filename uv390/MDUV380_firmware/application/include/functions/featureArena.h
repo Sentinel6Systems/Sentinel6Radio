@@ -13,9 +13,6 @@
  *   SATELLITE       the satellite screen (Keps table + predictions). Claimed on the
  *                   screen's first run, released by its exit callback. Keps reload on
  *                   every entry; a load delay on entering a feature is accepted.
- *   VFO_SWEEP       the VFO sweep's strip staging buffer, max-hold and average traces
- *                   (ENABLE_FAST_SCAN). The sweep is a VFO screen operation mode; the
- *                   satellite screen is a menu reached by stopping it.
  *   SPECTRUM_PROBE  the USB settle-probe sample buffer (ENABLE_SPECTRUM). Lives for one
  *                   CPS command, run from the main task; refused while the arena is held.
  *   PROVISION       not used: remote provisioning is gone (S6 1.3.24/1.3.25); the number stays.
@@ -28,39 +25,22 @@
 #ifndef _OPENGD77_FEATURE_ARENA_H_
 #define _OPENGD77_FEATURE_ARENA_H_
 
+/* S6 1.5.2: only the diagnostic builds (ENABLE_SPECTRUM) have a user left. */
+#if defined(ENABLE_SPECTRUM)
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include "user_interface/uiGlobals.h"   /* VFO_SWEEP_NUM_SAMPLES */
-#include "hardware/HX8353E.h"           /* DISPLAY_SIZE_Y */
 
-/* Sized for the satellite table (25 x satelliteData_t, 11,900 bytes), rounded to 8.
- * satellite.c static-asserts that it fits. */
-#if defined(ENABLE_SPECTRUM)
-#define FEATURE_ARENA_SIZE  11904U   // provisioning staging and the USB probe (bench builds)
-#else
-// S6 1.3.10: the satellite screen is removed, the VFO sweep (featureArenaSweep_t) is the only user
-#define FEATURE_ARENA_SIZE  ((((FEATURE_ARENA_STRIP_MAX_COLS * DISPLAY_SIZE_Y * 2U) + (2U * VFO_SWEEP_NUM_SAMPLES)) + 7U) & ~7U)
-#endif
+#define FEATURE_ARENA_SIZE  11904U
 
 typedef enum
 {
 	FEATURE_ARENA_FREE = 0,
 	FEATURE_ARENA_SATELLITE,
-	FEATURE_ARENA_VFO_SWEEP,
+	FEATURE_ARENA_VFO_SWEEP,      /* not used (the VFO sweep is gone, S6 1.5.2); the number stays */
 	FEATURE_ARENA_SPECTRUM_PROBE,
 	FEATURE_ARENA_PROVISION      /* not used (remote provisioning is gone, S6 1.3.25); the number stays */
 } featureArenaOwner_t;
-
-/* Layout of the VFO sweep's share. 4 columns is what the sweep needs (a sample column plus
- * a two-column cursor, worst case four wide). */
-#define FEATURE_ARENA_STRIP_MAX_COLS  4
-typedef struct
-{
-	uint16_t strip[FEATURE_ARENA_STRIP_MAX_COLS * DISPLAY_SIZE_Y];
-	uint8_t  hold[VFO_SWEEP_NUM_SAMPLES];
-	uint8_t  avg[VFO_SWEEP_NUM_SAMPLES];
-} featureArenaSweep_t;
 
 /* Returns the zeroed block, or NULL when another owner holds it or bytes > FEATURE_ARENA_SIZE.
  * A second claim by the current owner returns the block untouched (not zeroed). */
@@ -70,4 +50,5 @@ void featureArenaRelease(featureArenaOwner_t owner);
 bool featureArenaIsHeldBy(featureArenaOwner_t owner);
 featureArenaOwner_t featureArenaGetOwner(void);
 
+#endif /* ENABLE_SPECTRUM */
 #endif /* _OPENGD77_FEATURE_ARENA_H_ */

@@ -62,21 +62,13 @@ menuStatus_t uiPowerOff(uiEvent_t *ev, bool isFirstRun)
 
 static void updateScreen(void)
 {
-#if defined(HAS_COLOURS)
-	bool dblHeight = settingsIsOptionBitSet(BIT_UI_USES_DOUBLE_HEIGHT);
-#else
-	const bool dblHeight = false;
-#endif
-	uint16_t fontHeight = (FONT_SIZE_3_HEIGHT * (dblHeight ? 2 : 1));
-
-
 	displayClearBuf();
 	displayThemeApply(THEME_ITEM_FG_DECORATION, THEME_ITEM_BG_NOTIFICATION);
 	displayDrawRoundRectWithDropShadow(4, 4, 120 + DISPLAY_H_EXTRA_PIXELS, DISPLAY_SIZE_Y - 6, 5, true);
 
 	displayThemeApply(THEME_ITEM_FG_WARNING_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
-	// TYT project: one plain line, no "73"
-	displayPrintCenteredDoubleHeight(((DISPLAY_SIZE_Y / 2) - (fontHeight / 2)), "Powering Down", FONT_SIZE_3, dblHeight);
+	displayPrintCentered(((DISPLAY_SIZE_Y / 2) - FONT_SIZE_REDUCED_HEIGHT), "Powering", FONT_SIZE_REDUCED);
+	displayPrintCentered((DISPLAY_SIZE_Y / 2), "Down", FONT_SIZE_REDUCED);
 	displayThemeResetToDefault();
 	displayRender();
 }

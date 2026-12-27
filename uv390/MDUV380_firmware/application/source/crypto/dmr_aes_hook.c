@@ -100,6 +100,7 @@ static uint32_t      s_rxResyncNext DMR_AES_CCM;  /* differs from its MI; the ne
                                                    * this (the LFSR step of that one) for the call to move to it */
 static int           s_rxLcSeen DMR_AES_CCM;      /* a CRC-valid voice LC (group/private call) was handed to us since
                                                   * the last call boundary: the chip's embedded-LC page of THIS stream */
+static volatile uint8_t s_rxVoice; /* S6 1.5.1: a voice burst of the call being received has come */
 static int           s_rxLcPrivacy DMR_AES_CCM;   /* ...and its service options carry the Privacy bit: the transmitter
                                                   * says the call is encrypted (a stock radio sets it on every encrypted
                                                   * call, and never on a clear one) */
@@ -610,6 +611,9 @@ __attribute__((weak)) uint8_t dmrAesRxKeyHint(void) { return 0; }
 /* TYT project: may a received call be decrypted on the current channel? The firmware's definition
  * (HR-C6000.c) says no on a channel which transmits in clear. ISR context: no SPI flash access. */
 __attribute__((weak)) uint8_t dmrAesRxAllowed(void) { return 1; }
+/* S6 1.5.1: does the receiving channel name a key (loaded or not)? The firmware's definition is in HR-C6000.c; this weak
+ * default (no channel) says no. Read by the codec for every frame: RAM only. */
+__attribute__((weak)) uint8_t dmrRxChannelKeyed(void) { return 0; }
 /* S6 1.3.44: the receiving channel's key for Basic / Enhanced Privacy (0 = none, or an SPDR channel). The firmware's
  * definition is in HR-C6000.c; ISR context, no SPI flash. */
 __attribute__((weak)) uint8_t dmrPrivRxKeyId(void) { return 0; }
@@ -668,6 +672,7 @@ void dmrAesRxBurst(int seq)
      * fakes a superframe wrap (advancing the MI mid-stream); a 7 sets an out-of-range
      * keystream base. Matches the same guard in dmrAesRxLateEntry. */
     if (seq < 1 || seq > 6) { return; }
+    s_rxVoice = 1;
     int wrapped = (s_rxLastSeq >= 0 && seq < s_rxLastSeq);
 
     if (s_rxActive && !s_rxIvReady)
@@ -850,6 +855,17 @@ void dmrAesRxCodecFrame(uint16_t *b49, int idxInBurst)
             (void)type; dmr_ambe_set_silence(b49); /* host-test negative control: 1.3.43 (muted) */
 #endif
         }
+#if !defined(S6_TEST_NO_KEYED_MUTE)
+        /* S6 1.5.1: on a channel that names a key
+         * only what is decrypted with it is heard. This frame is not:
+         * a clear call, or a call that has not shown yet what it is. The screen still shows the call, with the
+         * crossed-out key. A TYT Basic channel's bursts are decoded earlier (dmrPrivRxBurst). */
+        else if (dmrRxChannelKeyed() != 0)
+        {
+            uint16_t airWord;
+            if (!tytRxKey(&airWord)) { dmr_ambe_set_silence(b49); }
+        }
+#endif
         return;
     }
 #ifdef DMR_AES_DIAG_RX
@@ -865,6 +881,7 @@ void dmrAesRxCodecFrame(uint16_t *b49, int idxInBurst)
  * the prediction and would engage decryption on whatever follows, clear voice included. */
 void dmrAesRxEnd(void)
 {
+    s_rxVoice = 0;
     s_rxActive = 0;
     s_rxBurstEnc = 0;
     s_rxLastSeq = -1;
@@ -1015,6 +1032,23 @@ int  dmrAesRxState(void)
         if (s_rxLcSeen && tytRxKey(&w)) { return 1; } /* S6 1.3.46: TYT Basic decodes every clear-LC call (it cannot confirm the key) */
     }
     return 0;
+}
+/* S6 1.5.1: the call being received is heard: decrypted, or in clear on a channel without a key.
+ * The same tests as the codec's (dmrAesRxCodecFrame). 0: muted, or not known yet (an encrypted call that is joined late). */
+int  dmrAesRxHeard(void)
+{
+    uint64_t pattern;
+    uint16_t w;
+    if (s_rxVoice == 0) { return 0; } /* no voice yet, or the call has ended */
+    if (s_rxActive) { return 1; }
+    if (s_rxLcSeen && s_rxLcPrivacy) { return ((privRxType(&pattern) != 0) && !s_rxOtherKey); }
+    return ((dmrRxChannelKeyed() == 0) || tytRxKey(&w));
+}
+/* The call being received is known to be muted: its LC or PI header says so (dmrAesRxHeard()'s 0 may be "not yet") */
+int  dmrAesRxKnownMuted(void)
+{
+    uint16_t w;
+    return ((s_rxActive == 0) && (s_rxOtherKey || (s_rxLcSeen && (s_rxLcPrivacy == 0) && (dmrRxChannelKeyed() != 0) && !tytRxKey(&w))));
 }
 int  dmrAesRxClearSeen(void) { return (s_rxLcSeen && (s_rxLcPrivacy == 0)); } /* TYT project: the LC of the received call says it is in clear */
 void dmrAesTxEnd(void)

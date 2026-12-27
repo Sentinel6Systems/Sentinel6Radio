@@ -514,5 +514,5 @@ void displayEnableBacklight(bool enable, int displayBacklightPercentageOff)
 
 bool displayIsBacklightLit(void)
 {
-	return (gpioGetDisplayBacklightIntensityPercentage() != nonVolatileSettings.displayBacklightPercentageOff);
+	return (gpioGetDisplayBacklightIntensityPercentage() != ((nonVolatileSettings.backlightMode == BACKLIGHT_MODE_NONE) ? 0 : nonVolatileSettings.displayBacklightPercentageOff));
 }

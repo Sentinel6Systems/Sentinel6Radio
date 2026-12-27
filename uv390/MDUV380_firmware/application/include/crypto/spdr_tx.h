@@ -33,6 +33,7 @@ typedef struct
 	uint8_t rate;               // SPDR_RATE_2400 / 1600 / 1200
 	uint8_t flagsEnc;           // flags XOR E6 (PI header byte 0, late-entry piece 2)
 	uint16_t l;                 // superframe number of the next burst A
+	bool voiceSent;             // a voice burst of this call was made: its keystream is used, the call never starts again
 	uint8_t ks[SPDR_KEYSTREAM_BYTES];
 	uint32_t w24[SPDR_LE_WORDS];
 	uint8_t q[SPDR_TXQ_FRAMES][SPDR_TXQ_ENTRY];

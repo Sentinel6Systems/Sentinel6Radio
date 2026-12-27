@@ -2,7 +2,7 @@
  * Sentinel6 1.3.57: the VFO's RX / TX pair. Retuning on the VFO screen keeps the RX-TX gap (equal stays
  * equal).
  *
- * When the VFO screen moves RX (the knob, the arrows, a typed frequency, the band change at a band's end, the sweep),
+ * When the VFO screen moves RX (the knob, the arrows, a typed frequency, the band change at a band's end),
  * TX moves by the same amount, so a split stays the same split and simplex stays simplex. A TX the radio cannot tune
  * becomes RX (simplex): the caller gives the error beep. VFO Setup sets RX and TX each on its own (that is where a
  * split is made) and does not use this. Pure: host-tested.

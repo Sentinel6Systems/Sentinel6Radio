@@ -42,7 +42,6 @@ menuStatus_t menuPrivateCall(uiEvent_t *ev, bool isFirstRun)
 	if (isFirstRun)
 	{
 		char buffer[SCREEN_LINE_BUFFER_SIZE];
-		dmrIdDataStruct_t currentRec;
 
 		// privateCallCallback() has been called, so this screen is
 		// reloading, but we need to leave it ASAP
@@ -56,17 +55,13 @@ menuStatus_t menuPrivateCall(uiEvent_t *ev, bool isFirstRun)
 		}
 
 		alarmHasToBePlayed = true;
+		uiChannelModeCallNote(); // S6 1.5.2: during a scan, the channel it came in on
 
 		uiDataGlobal.PrivateCall.state = PRIVATE_CALL_ACCEPT;
 		uiDataGlobal.receivedPcId = LinkHead->id;
 		uiDataGlobal.receivedPcTS = (dmrMonitorCapturedTS != -1) ? dmrMonitorCapturedTS : trxGetDMRTimeSlot();
 
-		if (!contactIDLookup(uiDataGlobal.receivedPcId, CONTACT_CALLTYPE_PC, buffer))
-		{
-			dmrIDLookup(uiDataGlobal.receivedPcId, &currentRec);
-			strncpy(buffer, currentRec.text, 16);
-			buffer[16] = 0;
-		}
+		uiUtilityPrivateCallerName(uiDataGlobal.receivedPcId, LinkHead->talkerAlias, buffer, sizeof(buffer)); // the line holds 16 characters
 
 		snprintf(uiDataGlobal.MessageBox.message, MESSAGEBOX_MESSAGE_LEN_MAX, "%s\n%s\n%s",
 				currentLanguage->private_call, currentLanguage->accept_call, buffer);
@@ -87,7 +82,6 @@ void menuPrivateCallClear(void)
 {
 	uiDataGlobal.PrivateCall.state = PRIVATE_CALL_NOT_IN_CALL;
 	uiDataGlobal.PrivateCall.lastID = 0;
-	uiDataGlobal.tgBeforePcMode = 0;
 	uiDataGlobal.receivedPcId = 0x00;
 }
 

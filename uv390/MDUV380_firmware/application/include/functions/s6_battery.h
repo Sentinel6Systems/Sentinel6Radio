@@ -19,17 +19,17 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "functions/s6_bat_rest.h"
 
 #define S6_BAT_EMPTY_DECIVOLTS   64      // the 1.3.43-1.3.59 line's 0 % (6.4 V); from 1.3.60 only the negative control uses it
 #define S6_BAT_FULL_DECIVOLTS    82      // the 1.3.43-1.3.59 line's 100 % (8.2 V); from 1.3.60 only the negative control uses it
 #define S6_BAT_HOLD_POINTS       0.75f   // the shown percent changes when the exact one is this far from it
-#define S6_BAT_TX_SETTLE_MS      30000U  // frozen while transmitting and this long after (as the low battery beeps)
+#define S6_BAT_TX_SETTLE_MS      S6_BAT_REST_MS // frozen while transmitting and this long after (1.5.1: s6_bat_rest.h)
 
 typedef struct
 {
 	bool ready;          // shown is valid
-	bool txSeen;         // a transmission has been seen (txEndAt is valid)
-	uint32_t txEndAt;    // the last time a transmission was seen
+	s6BatRest_t rest;
 	int shown;           // the percent shown, 0..100
 } s6BatShown_t;
 
@@ -48,8 +48,7 @@ int s6BatShownTick(s6BatShown_t *s, uint32_t nowMs, float exactPercent, bool tra
 // The switch-off (6.2 V / 5.8 V, s6_cutoff.h) and the low warning use the raw reading, never this average.
 typedef struct
 {
-	bool txSeen;         // a transmission has been seen (txEndAt is valid)
-	uint32_t txEndAt;    // the last time a transmission was seen
+	s6BatRest_t rest;
 } s6BatAvgHold_t;
 
 // One reading: returns the new average. stabilising (the first 1.5 s after power-on or resume): the reading itself.

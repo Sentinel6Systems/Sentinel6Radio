@@ -49,4 +49,20 @@ static inline bool s6SpdrCardRedraw(s6SpdrCardState_t *st, bool playing, uint32_
 	return true;
 }
 
+// S6 1.5.2: the light, once at the start of every SPDR call that plays (not for its position, its end or the card after it)
+typedef struct
+{
+	bool     live;
+	uint32_t calls;
+} s6SpdrLightState_t;
+
+static inline bool s6SpdrLightNow(s6SpdrLightState_t *st, bool live, uint32_t calls)
+{
+	bool now = (live && ((st->live == false) || (st->calls != calls)));
+
+	st->live = live;
+	st->calls = calls;
+	return now;
+}
+
 #endif

@@ -30,14 +30,11 @@
 #include <hardware/HX8353E.h>
 #include <stdlib.h>
 //vk3kyy #include "io/display.h"
-#if defined(LANGUAGE_BUILD_JAPANESE)
-#include "hardware/HX8353E_charset_JA.h"
-#else
-#include <hardware/HX8353E_charset.h>
-#endif
+#include "hardware/s6mono_charset.h" // S6 1.5.2: Sentinel6 Mono, the font of every S6 radio (its licence is in the file)
+
+#define CHARS_PER_FONT 223 // the letters 0x20-0xFE of each font
 #include "functions/settings.h"
 #include "functions/spectrum.h"   /* SCANPROF_*: dev-only scan-step profiler, no-ops otherwise */
-#include "functions/featureArena.h" /* the sweep's strip staging buffer */
 #include "user_interface/uiLocalisation.h"
 #include "user_interface/menuSystem.h"
 #include "utils.h"
@@ -195,11 +192,6 @@ static uint8_t *getUncompressedChar(uint8_t *dest, uint8_t *currentFont, uint8_t
 
 int displayPrintCore(int16_t xPos, int16_t yPos, const char *szMsg, ucFont_t fontSize, ucTextAlign_t alignment, bool isInverted)
 {
-	return displayPrintCoreDoubleHeight(xPos, yPos, szMsg, fontSize, alignment, isInverted, false);
-}
-
-int displayPrintCoreDoubleHeight(int16_t xPos, int16_t yPos, const char *szMsg, ucFont_t fontSize, ucTextAlign_t alignment, bool isInverted, bool doubleHeight)
-{
 #if ! defined(PLATFORM_GD77S)
 	int16_t sLen;
 	uint8_t *currentCharData;
@@ -216,39 +208,22 @@ int displayPrintCoreDoubleHeight(int16_t xPos, int16_t yPos, const char *szMsg, 
 
 	switch(fontSize)
 	{
-#if defined(PLATFORM_RD5R)
 		case FONT_SIZE_1:
-			currentFont = (uint8_t *) font_6x8;
+			currentFont = (uint8_t *) s6mono_6x8;
 			break;
 		case FONT_SIZE_1_BOLD:
-			currentFont = (uint8_t *) font_6x8_bold;
-			break;
-		case FONT_SIZE_2:
-			currentFont = (uint8_t *) font_8x8;
+		case FONT_SIZE_2: // Sentinel6 Mono has no 8 x 8
+			currentFont = (uint8_t *) s6mono_6x8_bold;
 			break;
 		case FONT_SIZE_3:
-			currentFont = (uint8_t *) font_8x8; // font_8x16;
+			currentFont = (uint8_t *) s6mono_8x16;
+			break;
+		case FONT_SIZE_REDUCED:
+			currentFont = (uint8_t *) s6mono_12x24_compressed;
 			break;
 		case FONT_SIZE_4:
-			currentFont = (uint8_t *) font_8x16; // font_16x32;
+			currentFont = (uint8_t *) s6mono_16x32_compressed;
 			break;
-#else
-		case FONT_SIZE_1:
-			currentFont = (uint8_t *) font_6x8;
-			break;
-		case FONT_SIZE_1_BOLD:
-			currentFont = (uint8_t *) font_6x8_bold;
-			break;
-		case FONT_SIZE_2:
-			currentFont = (uint8_t *) font_8x8;
-			break;
-		case FONT_SIZE_3:
-			currentFont = (uint8_t *) font_8x16;
-			break;
-		case FONT_SIZE_4:
-			currentFont = (uint8_t *) font_16x32_compressed;
-			break;
-#endif
 		default:
 			return -2;// Invalid font selected
 			break;
@@ -314,13 +289,12 @@ int displayPrintCoreDoubleHeight(int16_t xPos, int16_t yPos, const char *szMsg, 
 
 		for (int16_t x = 0; x < charWidthPixels; x++)
 		{
-			uint32_t yDblHeightOffset = 0;
 			uint32_t xp = x + xPos;
 
 			for (int16_t y = 0; y < charHeightPixels; y++)
 			{
 				uint8_t rowData = currentCharData[x + ((y / 8) * charWidthPixels)];
-				uint32_t bOffset = xp + yDblHeightOffset + ((yPos + y) * DISPLAY_SIZE_X) + charPixelOffset;
+				uint32_t bOffset = xp + ((yPos + y) * DISPLAY_SIZE_X) + charPixelOffset;
 				uint16_t colour = (isInverted ? backgroundColour : foregroundColour);
 
 				if ((rowData >> (y % 8) & 0x01) && (bOffset < (DISPLAY_SIZE_X * DISPLAY_SIZE_Y)))
@@ -331,21 +305,6 @@ int displayPrintCoreDoubleHeight(int16_t xPos, int16_t yPos, const char *szMsg, 
 					{
 						screenBuf[bOffset] = colour;
 					}
-
-					if (doubleHeight)
-					{
-						bOffset += DISPLAY_SIZE_X;
-
-						if ((bOffset < (DISPLAY_SIZE_X * DISPLAY_SIZE_Y)) && ((py + 1) >= clipYMin) && ((py + 1) < clipYMax))
-						{
-							screenBuf[bOffset] = colour;
-						}
-					}
-				}
-
-				if (doubleHeight)
-				{
-					yDblHeightOffset += DISPLAY_SIZE_X;
 				}
 			}
 		}
@@ -388,19 +347,14 @@ void displayClearRows(int16_t startRow, int16_t endRow, bool isInverted)
 
 }
 
-void displayPrintCenteredDoubleHeight(uint16_t y, const char *text, ucFont_t fontSize, bool doubleHeight)
-{
-	displayPrintCoreDoubleHeight(0, y, text, fontSize, TEXT_ALIGN_CENTER, false, doubleHeight);
-}
-
 void displayPrintCentered(uint16_t y, const char *text, ucFont_t fontSize)
 {
-	displayPrintCoreDoubleHeight(0, y, text, fontSize, TEXT_ALIGN_CENTER, false, false);
+	displayPrintCore(0, y, text, fontSize, TEXT_ALIGN_CENTER, false);
 }
 
 void displayPrintAt(uint16_t x, uint16_t y, const char *text, ucFont_t fontSize)
 {
-	displayPrintCoreDoubleHeight(x, y, text, fontSize, TEXT_ALIGN_LEFT, false, false);
+	displayPrintCore(x, y, text, fontSize, TEXT_ALIGN_LEFT, false);
 }
 
 // Bresenham's algorithm - thx wikpedia
@@ -1352,129 +1306,6 @@ void displayRenderRows(int16_t startRow, int16_t endRow)
 	SCANPROF_END(SCANPROF_DISPRENDER, tRender);
 }
 
-#if defined(ENABLE_FAST_SCAN)
-/* Blit a narrow vertical strip.
- *
- * MEASURED on an MD-UV390 (CPS 0xA9): a full-screen displayRenderRows() costs 12.5 ms --
- * 40960 bytes at ~306 ns each, so it is entirely FSMC bus time, not CPU time. The only
- * way to make it cheaper is to send fewer bytes.
- *
- * The VFO sweep repaints one sample column plus a two-column cursor, then blits the whole
- * 160-pixel-wide graph area: 25600 bytes for 480 bytes of actual change, and at ~7.8 ms
- * that is most of the 10.75 ms/sample floor the sweep saturates at.
- *
- * The controller can address a column window (CASET), but the frame buffer is row-major,
- * so a strip is not contiguous and cannot be DMA'd in place. It is gathered into a small
- * staging buffer first; at a few hundred bytes that costs microseconds against the
- * milliseconds of bus time it saves.
- *
- * CASET is restored to full width on the way out. Leaving it narrowed would silently
- * corrupt every later displayRenderRows(), which does not set CASET itself. */
-// 4 is what the sweep needs (a sample column plus a two-column cursor, worst case four
-// wide) and RAM is tight on this target -- 8 columns overflowed the linker's RAM region.
-// The buffer itself is the sweep's share of the feature arena (featureArena.h): the sweep
-// hands it over with displaySetStripBuffer() for as long as it runs. With no buffer, a
-// strip is painted as full rows -- correct, just slower.
-#define DISPLAY_STRIP_MAX_COLS  FEATURE_ARENA_STRIP_MAX_COLS
-static uint16_t *stripBuf = NULL;
-
-void displaySetStripBuffer(uint16_t *buffer)
-{
-	stripBuf = buffer;
-}
-
-void displayRenderColumns(int16_t startCol, int16_t endCol, int16_t startRow, int16_t endRow)
-{
-	GPIO_InitTypeDef GPIO_InitStruct = {0};
-	int16_t nCols, y0, y1, nRows;
-	uint16_t *dst;
-	SCANPROF_START(tRender);
-
-	if (startCol < 0)
-	{
-		startCol = 0;
-	}
-	if (endCol > DISPLAY_SIZE_X)
-	{
-		endCol = DISPLAY_SIZE_X;
-	}
-
-	nCols = (endCol - startCol);
-	y0 = (startRow * 8);
-	y1 = (endRow * 8);
-	nRows = (y1 - y0);
-
-	if ((stripBuf == NULL) || (nCols <= 0) || (nCols > DISPLAY_STRIP_MAX_COLS) || (nRows <= 0) ||
-			(y1 > DISPLAY_SIZE_Y))
-	{
-		// Out of what the staging buffer can hold: fall back rather than truncate the
-		// picture, which would be a silently wrong display instead of a slow one.
-		displayRenderRows(startRow, endRow);
-		return;
-	}
-
-	dst = stripBuf;
-	for (int16_t y = y0; y < y1; y++)
-	{
-		const uint16_t *src = &screenBuf[(y * DISPLAY_SIZE_X) + startCol];
-
-		for (int16_t x = 0; x < nCols; x++)
-		{
-			*dst++ = *src++;
-		}
-	}
-
-	// Display shares its pins with the keypad, so they need to be in alternate mode for the FSMC
-	GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-	GPIO_InitStruct.Pull = GPIO_NOPULL;
-	GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-	GPIO_InitStruct.Alternate = GPIO_AF12_FSMC;
-
-	GPIO_InitStruct.Pin = LCD_D0_Pin | LCD_D1_Pin | LCD_D2_Pin | LCD_D3_Pin;
-	HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
-
-	GPIO_InitStruct.Pin = LCD_D4_Pin | LCD_D5_Pin | LCD_D6_Pin | LCD_D7_Pin;
-	HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
-
-	HAL_GPIO_WritePin(LCD_CS_GPIO_Port, LCD_CS_Pin, GPIO_PIN_RESET);
-
-	{
-		uint8_t opts[] = { 0x00, (uint8_t)startCol, 0x00, (uint8_t)(endCol - 1) };
-		displayWriteCmds(HX8583_CMD_CASET, sizeof(opts), opts);
-	}
-
-	{
-		uint8_t opts[] = { 0x00, (uint8_t)(y0 + DISPLAY_Y_OFFSET),
-				0x00, (uint8_t)((y1 - 1) + DISPLAY_Y_OFFSET) };
-		displayWriteCmds(HX8583_CMD_RASET, sizeof(opts), opts);
-	}
-
-	displayWriteCmd(HX8583_CMD_RAMWR);
-
-	{
-		HAL_StatusTypeDef status = HAL_DMA_Start(&hdma_memtomem_dma2_stream0,
-				(uint32_t)stripBuf, LCD_FSMC_ADDR_DATA,
-				(uint32_t)(nCols * nRows * sizeof(uint16_t)));
-		if (status == HAL_OK)
-		{
-			HAL_DMA_PollForTransfer(&hdma_memtomem_dma2_stream0, HAL_DMA_FULL_TRANSFER, HAL_MAX_DELAY);
-		}
-	}
-
-	// Put the column window back to full width for everything else.
-	{
-		uint8_t opts[] = { 0x00, 0x00, 0x00, (uint8_t)(DISPLAY_SIZE_X - 1) };
-		displayWriteCmds(HX8583_CMD_CASET, sizeof(opts), opts);
-	}
-
-	HAL_GPIO_WritePin(LCD_CS_GPIO_Port, LCD_CS_Pin, GPIO_PIN_SET);
-
-	*((volatile uint8_t*) LCD_FSMC_ADDR_DATA) = 0;// write 0 to the display pins , to pull them all low, so keyboard reads don't need to
-
-	SCANPROF_END(SCANPROF_DISPRENDER, tRender);
-}
-#endif // ENABLE_FAST_SCAN
-
 void displaySetInverseVideo(bool isInverted)
 {
 	inverted = isInverted;
@@ -1567,7 +1398,7 @@ static const uint32_t THEME_DEFAULT_COLOURS[THEME_ITEM_MAX] =
 		[THEME_ITEM_BG_SPLASHSCREEN]         = 0x0A0E13U,
 		[THEME_ITEM_FG_NOTIFICATION]         = 0xD8F1FFU,
 		[THEME_ITEM_FG_WARNING_NOTIFICATION] = 0xFFB000U,
-		[THEME_ITEM_FG_ERROR_NOTIFICATION]   = 0xFF5050U,
+		[THEME_ITEM_FG_ERROR_NOTIFICATION]   = 0xFF4D4DU,
 		[THEME_ITEM_BG_NOTIFICATION]         = 0x0C2A3AU,
 		[THEME_ITEM_FG_MENU_NAME]            = 0x3BA7FFU,
 		[THEME_ITEM_BG_MENU_NAME]            = 0x161D27U,
@@ -1577,7 +1408,7 @@ static const uint32_t THEME_DEFAULT_COLOURS[THEME_ITEM_MAX] =
 		[THEME_ITEM_FG_HEADER_TEXT]          = 0x7FC4D8U,
 		[THEME_ITEM_BG_HEADER_TEXT]          = 0x0A0E13U,
 		[THEME_ITEM_FG_RSSI_BAR]             = 0x35D07FU,
-		[THEME_ITEM_FG_RSSI_BAR_S9P]         = 0xFF5050U,
+		[THEME_ITEM_FG_RSSI_BAR_S9P]         = 0xFF4D4DU,
 		[THEME_ITEM_FG_CHANNEL_NAME]         = 0xFFFFFFU,
 		[THEME_ITEM_FG_CHANNEL_CONTACT]      = 0x00E5FFU,
 		[THEME_ITEM_FG_CHANNEL_CONTACT_INFO] = 0x39FF7AU,
@@ -1588,12 +1419,12 @@ static const uint32_t THEME_DEFAULT_COLOURS[THEME_ITEM_MAX] =
 		[THEME_ITEM_FG_RX_FREQ_B]            = 0x52B6FFU,
 		[THEME_ITEM_FG_OPTIONS_VALUE_RO]     = 0x8492A3U, // S6 1.3.53: DIM, as on the cards
 		[THEME_ITEM_FG_CSS_SQL_VALUES]       = 0xFFB000U,
-		[THEME_ITEM_FG_TX_COUNTER]           = 0xFF5050U,
+		[THEME_ITEM_FG_TX_COUNTER]           = 0xFF4D4DU,
 		[THEME_ITEM_FG_POLAR_DRAWING]        = 0x2A8FAAU,
 		[THEME_ITEM_FG_SATELLITE_COLOUR]     = 0x00E5FFU,
 		[THEME_ITEM_FG_GPS_NUMBER]           = 0xD8F1FFU,
 		[THEME_ITEM_FG_GPS_COLOUR]           = 0x4DA6FFU,
-		[THEME_ITEM_FG_BD_COLOUR]            = 0xFF5050U,
+		[THEME_ITEM_FG_BD_COLOUR]            = 0xFF4D4DU,
 };
 
 // TYT project: night mode. Reds on black, a little orange for what has to stand out: kind to eyes adapted to the dark.
@@ -1633,7 +1464,7 @@ static const uint32_t THEME_NIGHT_COLOURS[THEME_ITEM_MAX] =
 		[THEME_ITEM_FG_SATELLITE_COLOUR]     = 0xC00000U,
 		[THEME_ITEM_FG_GPS_NUMBER]           = 0xE00000U,
 		[THEME_ITEM_FG_GPS_COLOUR]           = 0xC00000U,
-		[THEME_ITEM_FG_BD_COLOUR]            = 0x900000U,
+		[THEME_ITEM_FG_BD_COLOUR]            = 0xFF5000U,
 };
 
 void themeInitToDefaultValues(DayTime_t daytime, bool invert)
@@ -1727,7 +1558,7 @@ void themeInit(bool SPIFlashAvailable)
 		}
 	}
 
-	if (settingsIsOptionBitSet(BIT_AUTO_NIGHT_OVERRIDE) && (uiDataGlobal.daytimeOverridden == NIGHT))
+	if (settingsIsOptionBitSet(BIT_DISPLAY_MODE_SET) && (uiDataGlobal.daytimeOverridden == NIGHT))
 	{
 		displayThemeResetToDefault(); // Update colours to NIGHT theme (as default is DAY).
 	}

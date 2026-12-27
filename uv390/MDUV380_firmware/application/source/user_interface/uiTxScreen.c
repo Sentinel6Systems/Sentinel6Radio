@@ -38,6 +38,9 @@
 #include "user_interface/uiTelemetry.h"
 #include "crypto/dmr_aes_hook.h" // TYT project: dmrAesTxKeyMissing()
 #include "functions/s6_ptt.h" // S6 1.3.21: PTT pressed again while ending; the refused PTT tone
+#include "functions/s6_dmr_busy.h"
+#include "functions/s6_tx_end.h" // S6 1.5.1: the TOT
+#include "functions/s6_shown.h"
 #if defined(ENABLE_SPDR)
 #include "functions/s6_spdr_channel.h"
 #include "functions/s6_spdr_tx.h"
@@ -49,6 +52,8 @@
 static void updateScreen(void);
 static void txScreenKeyUp(int radioMode);
 static void handleEvent(uiEvent_t *ev);
+static void txScreenStopSending(void);
+static void txScreenFinish(void);
 
 #define PIT_COUNTS_PER_SECOND    1000U
 
@@ -58,8 +63,10 @@ static bool isShowingLastHeard;
 static bool startBeepPlayed;
 static bool startBeepTimed; // S6 1.3.20: the Talk Permit Delay has started
 static uint32_t startBeepAt;
-static uint32_t m = 0, micm = 0, mto = 0;
-static bool keepScreenShownOnError = false;
+static bool fmMicHeld; // S6 1.5.1: FM: the microphone input is off (menuTxScreenMicTick)
+static bool endToneDue; // S6 1.5.1: the call was keyed up and not refused: the End-of-TX tone comes when it has ended
+static s6Tot_t s6Tot; // S6 1.5.1: what follows when the TOT is over (functions/s6_tx_end.h)
+static uint32_t m = 0, micm = 0;
 #if defined(ENABLE_SPDR)
 // SPDR PTT (R14; 1.3.55: c0 from the hardware random generator, no time counter): true when the PTT is refused
 // (nothing is sent), false to key up.
@@ -69,7 +76,7 @@ static bool s6SpdrPtt(uiEvent_t *ev)
 	bool loaded = (s6SpdrKeyNumberOk(key) && (dmr_aes_key_ptr(key) != NULL));
 	txTerminationReason_t reason;
 
-	// 1.3.54 (leak fix, layer 2): an SPDR channel not in Digital mode sends nothing, before any other SPDR check
+	// 1.3.54: an SPDR channel not in Digital mode sends nothing, before any other SPDR check
 	if (s6SpdrModeOk((trxGetMode() == RADIO_MODE_DIGITAL), (currentChannelData->chMode == RADIO_MODE_DIGITAL)) == false)
 	{
 		menuTxScreenHandleTxTermination(ev, TXSTOP_SPDR_ERROR);
@@ -125,23 +132,31 @@ static bool busyWaiting = false; // S6 1.3.26: refused as busy, PTT still held: 
 uint32_t xmitErrorTimer = 0;
 
 // TYT project: Admit Criteria. True when the channel's setting refuses a transmission now.
-// Channel Free: any signal over the squelch level, or a DMR call being received.
-// Color Code Free (digital only): a DMR call with the channel's Color Code being received (the receiver only
-// enters an RX state for that Color Code, and with the TS Filter on, only for the channel's Time Slot).
+// Color Code Free (digital only): a DMR call with the channel's Color Code is being received (with the TS Filter on, only
+// on the channel's Time Slot).
+// Channel Free: that, or any other signal over the squelch level.
+// S6 1.5.1: a repeater's tail (idle bursts after a call) is no call on either: functions/s6_dmr_busy.h
 static bool admitCriteriaChannelIsBusy(int radioMode)
 {
 	uint8_t admit = codeplugChannelGetAdmitCriteria(currentChannelData);
-	bool dmrCall = ((radioMode == RADIO_MODE_DIGITAL) && (slotState >= DMR_STATE_RX_1) && (slotState <= DMR_STATE_RX_END));
+	bool synced = ((slotState >= DMR_STATE_RX_1) && (slotState <= DMR_STATE_RX_END));
 
-	switch (admit)
+#if defined(S6_SPDR_SENDER)
+	// S6 1.5.2 (spec 8b.16): a call at 3200 fills both time slots: both must be free, whatever the Admit Criteria
+	if (s6SpdrTxIsBoth() && HRC6000CallInEitherSlot())
 	{
-		case CODEPLUG_ADMIT_CHANNEL_FREE:
-			return (dmrCall || trxCarrierDetected(RADIO_DEVICE_PRIMARY));
-		case CODEPLUG_ADMIT_COLOR_CODE_FREE:
-			return ((radioMode == RADIO_MODE_DIGITAL) ? dmrCall : trxCarrierDetected(RADIO_DEVICE_PRIMARY)); // analog has no Color Code: acts as Channel Free
-		default:
-			return false;
+		return true;
 	}
+#endif
+	if ((admit != CODEPLUG_ADMIT_CHANNEL_FREE) && (admit != CODEPLUG_ADMIT_COLOR_CODE_FREE))
+	{
+		return false;
+	}
+	bool channelFree = (admit == CODEPLUG_ADMIT_CHANNEL_FREE);
+	bool digital = (radioMode == RADIO_MODE_DIGITAL);
+	bool carrier = (((digital == false) || (channelFree && (synced == false))) && trxCarrierDetected(RADIO_DEVICE_PRIMARY)); // read when it counts
+
+	return s6AdmitBusy(channelFree, digital, HRC6000CallInProgress(), synced, carrier);
 }
 
 // S6 1.3.26 (the VFO stands alone): RX Only is a channel's setting; the VFO never carries it (it came
@@ -149,6 +164,36 @@ static bool admitCriteriaChannelIsBusy(int radioMode)
 static bool s6TxRxOnly(void)
 {
 	return ((menuSystemGetRootMenuNumber() != UI_VFO_MODE) && (codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_RX_ONLY) != 0));
+}
+
+// S6 1.5.1: whether this call has a talk permit tone. Without one nothing waits for it, in any mode
+static bool txScreenPermitToneComes(void)
+{
+	return (((nonVolatileSettings.beepOptions & BEEP_TX_START) != 0) &&
+			(codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_NO_BEEP) == 0));
+}
+
+// S6 1.5.1: the microphone gives silence until the talk permit tone of this call is over (functions/s6_mic_hold.h)
+static void txScreenMicHoldStart(void)
+{
+	soundMicHoldStart(txScreenPermitToneComes(), tytTalkPermitToneDelayMs());
+}
+
+// S6 1.5.1: FM: the chip's microphone input follows the hold: off until the talk permit tone is over, while any tone
+// sounds, and from the moment PTT is let go. The main loop calls this just before a tone set in the same round starts.
+// While the 1750 Hz tone is sent, radioSetTone1 keeps the input off.
+void menuTxScreenMicTick(void)
+{
+	if (trxTransmissionEnabled && (trxGetMode() == RADIO_MODE_ANALOG) && (isTransmittingTone == false))
+	{
+		bool held = soundMicHoldIsOn();
+
+		if (held != fmMicHeld)
+		{
+			fmMicHeld = held;
+			HRC6000SetMic(held == false);
+		}
+	}
 }
 
 // The transmission starts (S6 1.3.26: from the first run, or once a busy channel is free while PTT is held)
@@ -168,11 +213,21 @@ static void txScreenKeyUp(int radioMode)
 	LedWrite(LED_RED, 1);
 
 	HRC6000ClearIsWakingState();
+	if (soundMelodyIsPlaying())
+	{
+		soundStopMelody(); // a tone that still sounds ends here
+	}
+	txScreenMicHoldStart();
+	(void)hrc6000SpdrRestartRefusedTake(); // S6 1.5.2: one of an earlier call is not this call's
+	endToneDue = true;
 
 	if (radioMode == RADIO_MODE_ANALOG)
 	{
-		trxSetTxCSS(currentChannelData->txTone);
-		trxSetTX();
+		// S6 1.5.2 (spec 4.5): Talkaround: the radios on that frequency listen for the RX Tone; without one, the TX Tone
+		trxSetTxCSS((uiDataGlobal.talkaround && (codeplugGetCSSType(currentChannelData->rxTone) != CSS_TYPE_NONE)) ?
+				currentChannelData->rxTone : currentChannelData->txTone);
+		trxSetTX(); // the microphone input stays off while the hold is on (radioSetTx)
+		fmMicHeld = true; // menuTxScreenMicTick turns it on when the hold is over, or at once
 	}
 	else
 	{
@@ -202,18 +257,30 @@ static void txScreenKeyUp(int radioMode)
 
 menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 {
+	if (isFirstRun)
+	{
+		monitorModeEnd(); // the checks below use the channel's own mode
+	}
+
 	int radioMode = trxGetMode();
 
 	if (isFirstRun)
 	{
-		monitorModeData.isEnabled = false;
+		bool asked = s6PttKeyUpTake(&s6PttRekey);
+
+		if ((asked == false) && trxTransmissionEnabled)
+		{
+			txScreenStopSending();
+		}
 		startBeepPlayed = false;
 		startBeepTimed = false;
 		transmitError = false;
 		uiDataGlobal.Scan.active = false;
 		isTransmittingTone = false;
+		fmMicHeld = false;
+		endToneDue = false;
 		isShowingLastHeard = false;
-		keepScreenShownOnError = false;
+		s6TotStart(&s6Tot);
 		timeInSeconds = 0;
 		pttWasReleased = false;
 		busyWaiting = false;
@@ -227,6 +294,16 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		s6PttDeny.sounding = false;
 		xmitErrorTimer = 0;
 		ticksTimerReset(&nextSecondTimer);
+
+		// S6 1.5.1: a screen that lay over this one has closed: nobody asked to send, the TX screen closes too
+		if (asked == false)
+		{
+			PTTToggledDown = false; // nor does a latched PTT send again
+			transmitError = true;
+			xmitErrorTimer = 1;
+			m = micm = ev->time;
+			return MENU_STATUS_SUCCESS;
+		}
 
 		if (radioMode == RADIO_MODE_DIGITAL)
 		{
@@ -259,7 +336,9 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 #endif
 		// TYT project: a channel set to a key that the radio does not hold never transmits (it would be in clear)
 		if ((s6TxRxOnly() == false) &&
-				(radioMode == RADIO_MODE_DIGITAL) && (dmrAesTxKeyMissing() != 0))
+				s6TxKeyRefused((currentChannelData->chMode == RADIO_MODE_DIGITAL), (radioMode == RADIO_MODE_DIGITAL),
+						s6ChannelNamesKey((codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_OPTIONAL_DMRID) != 0), currentChannelData->encrypt),
+						(dmrAesTxKeyMissing() != 0)))
 		{
 			menuTxScreenHandleTxTermination(ev, TXSTOP_NO_KEY);
 			transmitError = true;
@@ -293,6 +372,35 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 	}
 	else
 	{
+		bool pttDown = ((ev->buttons & BUTTON_PTT) != 0);
+
+		// S6 1.5.1: the microphone is on only while PTT is held and the TOT runs.
+		// On SPDR a release shorter than the hold below is silent, and the call goes on.
+		soundMicHoldPtt(pttDown && (s6PttRekey.released == false) && (s6Tot.phase == S6_TOT_RUNS));
+		menuTxScreenMicTick();
+
+		// S6 1.5.1: the TOT is over: the call ends first, then the text and its tone, then the screen closes. A press made
+		// meanwhile and still held then keys up again, as after a normal end; PTT held all the time does not.
+		if (s6Tot.phase != S6_TOT_RUNS)
+		{
+			(void)s6PttRekeyTxTick(&s6PttRekey, pttDown);
+			switch (s6TotTick(&s6Tot, ev->time, trxIsTransmitting))
+			{
+				case S6_TOT_SHOW:
+					LedWrite(LED_RED, 0);
+					menuTxScreenHandleTxTermination(ev, TXSTOP_TIMEOUT);
+					break;
+
+				case S6_TOT_CLOSE:
+					txScreenFinish();
+					break;
+
+				default:
+					break;
+			}
+			return MENU_STATUS_SUCCESS;
+		}
+
 		// S6 1.3.26: refused as busy with PTT held: the channel is watched, the deny tone sounds until it is free
 		if (busyWaiting)
 		{
@@ -324,19 +432,27 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 			}
 		}
 
-		// Keep displaying the "RX Only" or "Out Of Band" error message
+		// The refusal text. S6 1.5.2 (spec 2.8): it stays as long as PTT is held; after a quick tap as long as its tone
 		if (xmitErrorTimer > 0)
 		{
-			xmitErrorTimer--;
-
+			// S6 1.5.1: PTT pressed again: the text goes at once, and the main loop takes it as a new press (with its own tone)
+			if (s6PttRekeyTxTick(&s6PttRekey, pttDown))
+			{
+				xmitErrorTimer = 1;
+			}
+			else if (pttDown && (xmitErrorTimer == 2))
+			{
+				return MENU_STATUS_SUCCESS; // the last ticks run when PTT is let go
+			}
+			if ((xmitErrorTimer > 1) || (trxIsTransmitting == false))
+			{
+				xmitErrorTimer--;
+			}
 			if (xmitErrorTimer == 0)
 			{
-				ev->buttons &= ~BUTTON_PTT; // prevent screen lockout if the operator keeps pressing the PTT button.
+				txScreenFinish(); // also with PTT still held: that press is spent (s6PttSpentTick)
 			}
-			else
-			{
-				return MENU_STATUS_SUCCESS;
-			}
+			return MENU_STATUS_SUCCESS;
 		}
 
 		// S6 1.3.42:
@@ -344,7 +460,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		if (trxTransmissionEnabled && hrc6000KeyedTxRefusedTake())
 		{
 			trxTransmissionEnabled = false;
-			menuTxScreenHandleTxTermination(ev, TXSTOP_NO_KEY);
+			menuTxScreenHandleTxTermination(ev, (hrc6000SpdrRestartRefusedTake() ? TXSTOP_SPDR_ERROR : TXSTOP_NO_KEY));
 			transmitError = true;
 			m = micm = ev->time;
 			return MENU_STATUS_SUCCESS;
@@ -363,19 +479,19 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 				else
 				{
 					timeInSeconds--;
-					if (timeInSeconds <= (nonVolatileSettings.txTimeoutBeepX5Secs * 5))
+					if (s6TotWarns(timeInSeconds, nonVolatileSettings.txTimeoutBeepX5Secs))
 					{
-						if ((timeInSeconds % 5) == 0)
-						{
-							soundSetMelody(MELODY_KEY_BEEP);
-						}
+						soundSetMelody(MELODY_TOT_WARNING); // S6 1.5.1: never sent: the microphone is silent while it sounds
 					}
 				}
 
 				if ((currentChannelData->tot != 0) && (timeInSeconds == 0))
 				{
-					menuTxScreenHandleTxTermination(ev, TXSTOP_TIMEOUT);
-					keepScreenShownOnError = true;
+					// S6 1.5.1: the call ends now, as when PTT is let go; the text and the tone come when it has ended
+					s6TotExpired(&s6Tot);
+					soundMicHoldPtt(false);
+					txScreenStopSending();
+					return MENU_STATUS_SUCCESS;
 				}
 				else
 				{
@@ -391,26 +507,29 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 
 				// TYT project: the talk permit tone is given in analog too
 				{
-					// S6 1.3.20: the Talk Permit Delay runs from the moment the transmission is up (FM: the key; DMR: the
-					// DMR transmission); the radio transmits all the time, the pips say when to talk
-					if ((nonVolatileSettings.beepOptions & BEEP_TX_START) &&
+					// S6 1.5.1: one rule for FM, DMR and SPDR (functions/s6_talk_permit.h): the pips come this long after the
+					// transmission is up (FM: the key; DMR and SPDR: the DMR transmission, after a repeater was woken)
+					if (txScreenPermitToneComes() &&
 							(startBeepPlayed == false) && ((radioMode == RADIO_MODE_ANALOG) || trxIsTransmitting) &&
 							(startBeepTimed == false))
 					{
 						startBeepTimed = true;
-						startBeepAt = ticksGetMillis() + tytTalkPermitDelayMs();
+						startBeepAt = ticksGetMillis() + tytTalkPermitToneDelayMs();
 #if defined(S6_SPDR_SENDER)
-						// S6 1.3.66: an SPDR over starts with its headers, position packet and PI header; the voice starts
-						// when the tone ends, so the tone never ends sooner than that takes (functions/s6_spdr_start.h)
-						if ((radioMode == RADIO_MODE_DIGITAL) && s6SpdrChannelIs(currentChannelData->NOT_IN_CODEPLUG_flag) && s6SpdrTxActive())
+						// S6 1.5.2: the bursts before the voice of an SPDR over end with the tone; the voice starts then
+						// (functions/s6_spdr_start.h). A longer Talk Permit Delay counts in whole bursts, in DMR too (spec 5.2)
+						if (radioMode == RADIO_MODE_DIGITAL)
 						{
-							startBeepAt = ticksGetMillis() + s6SpdrStartToneDelay(tytTalkPermitDelayMs());
-							s6SpdrTxVoiceAt(startBeepAt + S6_SPDR_START_TONE_MS);
+							startBeepAt = ticksGetMillis() + s6SpdrStartToneDelay(tytTalkPermitToneDelayMs());
+							if (s6SpdrChannelIs(currentChannelData->NOT_IN_CODEPLUG_flag) && s6SpdrTxActive())
+							{
+								s6SpdrTxVoiceAt(startBeepAt + S6_TALK_PERMIT_TONE_MS);
+							}
 						}
 #endif
 					}
 
-					if ((nonVolatileSettings.beepOptions & BEEP_TX_START) &&
+					if (txScreenPermitToneComes() &&
 							(startBeepPlayed == false) && ((radioMode == RADIO_MODE_ANALOG) || trxIsTransmitting)
 							&& startBeepTimed && ((int32_t)(ticksGetMillis() - startBeepAt) >= 0)
 							&& (melody_play == NULL))
@@ -420,9 +539,8 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 					}
 				}
 
-				// Do not update Mic level on Timeout.
 #if !defined(PLATFORM_GD77S)
-				if (((((currentChannelData->tot != 0) && (timeInSeconds == 0)) == false) && (ev->time - micm) > 100))
+				if ((ev->time - micm) > 100)
 				{
 					if (radioMode == RADIO_MODE_DIGITAL)
 					{
@@ -430,7 +548,7 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 					}
 					else
 					{
-						uiUtilityDrawFMMicLevelBarGraph();
+						uiUtilityDrawFMMicLevelBarGraph(fmMicHeld == false); // S6 1.5.1: empty while the microphone is off, as on DMR
 					}
 
 #if defined(HAS_TELEMETRY)
@@ -445,34 +563,16 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 			}
 		}
 
-		// Timeout happened, postpone going further otherwise timeout
-		// screen won't be visible at all.
-		if (((currentChannelData->tot != 0) && (timeInSeconds == 0)) || keepScreenShownOnError)
-		{
-			if ((ev->time - mto) < 500)
-			{
-				return MENU_STATUS_SUCCESS;
-			}
-
-			keepScreenShownOnError = false;
-			ev->buttons &= ~BUTTON_PTT; // prevent screen lockout if the operator keeps pressing the PTT button.
-		}
-
 		// Once the PTT key has been released, it is forbidden to re-key before the whole TX chain
 		// has finished (see the first statement in handleEvent())
 		// That's important in DMR mode, otherwise quickly press/release the PTT key will left
 		// the system in an unexpected state (RED led on, displayed TXScreen, but PA off).
 		// It doesn't have any impact on FM mode.
 #if defined(S6_SPDR_SENDER)
-		// S6 1.3.37: on an SPDR channel a release shorter than S6_PTT_HOLD_MS keeps the call (functions/s6_ptt.c). Not
-		// after a timeout or an error (the TX screen ends the call then). 1.3.38 (M9): the microphone is muted whenever
-		// PTT is up, from the release until the call ends (the superframe tail included), and the sound is blanked as
-		// it is taken in.
+		// S6 1.3.37: on an SPDR channel a release shorter than S6_PTT_HOLD_MS keeps the call (functions/s6_ptt.c). 1.3.38:
+		// the microphone is muted whenever PTT is up, and the sound is blanked as it is taken in.
 		{
-			bool pttDown = ((ev->buttons & BUTTON_PTT) != 0);
-			bool holdOn = (trxTransmissionEnabled && (keepScreenShownOnError == false) &&
-					((currentChannelData->tot == 0) || (timeInSeconds != 0)) &&
-					s6SpdrChannelIs(currentChannelData->NOT_IN_CODEPLUG_flag) && s6SpdrTxActive());
+			bool holdOn = (trxTransmissionEnabled && s6SpdrChannelIs(currentChannelData->NOT_IN_CODEPLUG_flag) && s6SpdrTxActive());
 			if (s6PttHoldTick(&s6PttHold, ticksGetMillis(), pttDown, holdOn))
 			{
 				ev->buttons |= BUTTON_PTT;
@@ -488,8 +588,8 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		pttWasReleased = s6PttRekey.released;
 
 		// Got an event, or
-		if (ev->hasEvent || // PTT released, Timeout triggered,
-				( (((ev->buttons & BUTTON_PTT) == 0) || ((currentChannelData->tot != 0) && (timeInSeconds == 0))) ||
+		if (ev->hasEvent || // PTT released,
+				( ((ev->buttons & BUTTON_PTT) == 0) ||
 						// or waiting for DMR ending (meanwhile, updating every 100ms)
 						((trxTransmissionEnabled == false) && ((ev->time - m) > 100))))
 		{
@@ -501,8 +601,8 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 			if ((HRC6000GetIsWakingState() == WAKING_MODE_FAILED) && trxTransmissionEnabled)
 			{
 				trxTransmissionEnabled = false;
-				menuTxScreenHandleTxTermination(ev, TXSTOP_TIMEOUT);
-				keepScreenShownOnError = true;
+				menuTxScreenHandleTxTermination(ev, TXSTOP_TIMEOUT); // the repeater did not wake: nothing of the call was sent
+				s6TotShown(&s6Tot, ev->time);
 			}
 		}
 	}
@@ -535,66 +635,140 @@ static void updateScreen(void)
 #endif
 }
 
-static void handleEvent(uiEvent_t *ev)
+// The call ends: PTT was let go, or the TOT is over. FM: the carrier drops at once. DMR and SPDR: the DMR side finishes the
+// call; trxIsTransmitting is true until then.
+static void txScreenStopSending(void)
 {
-	// Xmiting ends (normal or timeouted)
-	if (((ev->buttons & BUTTON_PTT) == 0) || (((currentChannelData->tot != 0) && (timeInSeconds == 0))))
-	{
-		if (trxTransmissionEnabled)
-		{
-			trxTransmissionEnabled = false;
+	trxTransmissionEnabled = false;
 
-			if (isTransmittingTone)
-			{
+	if (isTransmittingTone)
+	{
 #if defined(PLATFORM_GD77) || defined(PLATFORM_GD77S) || defined(PLATFORM_DM1801) || defined(PLATFORM_DM1801A) || defined(PLATFORM_RD5R)
-				trxSelectVoiceChannel(AT1846_VOICE_CHANNEL_MIC);
-				audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
+		trxSelectVoiceChannel(AT1846_VOICE_CHANNEL_MIC);
+		audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
 #else
 
 #if defined(PLATFORM_MD9600)
-				trxDTMFoff(true);
+		trxDTMFoff(true);
 #else // PLATFORM_MD9600
-				trxSetTone1(0);
+		trxSetTone1(0);
 #endif // PLATFORM_MD9600
 
-				if(soundMelodyIsPlaying())
-				{
-					soundStopMelody();
-				}
+		if(soundMelodyIsPlaying())
+		{
+			soundStopMelody();
+		}
 #endif
-				isTransmittingTone = false;
-			}
+		isTransmittingTone = false;
+	}
 
-			if (trxGetMode() == RADIO_MODE_ANALOG)
-			{
-				// In analog mode. Stop transmitting immediately
-				LedWrite(LED_RED, 0);
+	if (trxGetMode() == RADIO_MODE_ANALOG)
+	{
+		HRC6000SetMic(false); // S6 1.5.1: the end of the 1750 Hz tone has turned the microphone on, the carrier is still up
+
+		// In analog mode. Stop transmitting immediately
+		LedWrite(LED_RED, 0);
 
 #if defined(HAS_GPS)
-				if (SETTINGS_GPS_MODE_GET(nonVolatileSettings) > GPS_MODE_OFF)
-				{
-					gpsDataInputStartStop(true);
-				}
+		if (SETTINGS_GPS_MODE_GET(nonVolatileSettings) > GPS_MODE_OFF)
+		{
+			gpsDataInputStartStop(true);
+		}
 #endif
 
-				// Need to wrap this in Task Critical to avoid bus contention on the I2C bus.
-				trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
-				trxActivateRx(true);
-				trxIsTransmitting = false;
+		// Need to wrap this in Task Critical to avoid bus contention on the I2C bus.
+		trxSetRxCSS(RADIO_DEVICE_PRIMARY, currentChannelData->rxTone);
+		trxActivateRx(true);
+		trxIsTransmitting = false;
+	}
+	else
+	{
+		HRC6000ClearIsWakingState();
 
-				s6PttRekeyTxEnded(&s6PttRekey); // S6 1.3.21
-				menuSystemPopPreviousMenu();
-				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN; // we need immediate redraw
-			}
-			else
+		if (isShowingLastHeard)
+		{
+			isShowingLastHeard = false;
+			updateScreen();
+		}
+	}
+}
+
+// The transmitter is down: the TX screen closes. S6 1.5.1: the End-of-TX tone in FM too, and only after a call that was
+// keyed up (not after a refused PTT or a timeout). A tone that still sounds (the pips, a TOT warning) gives way to it.
+static void txScreenClose(void)
+{
+	if (endToneDue && (nonVolatileSettings.beepOptions & BEEP_TX_STOP))
+	{
+		soundSetMelody(MELODY_DMR_TX_STOP_BEEP);
+	}
+	endToneDue = false;
+
+	s6PttRekeyTxEnded(&s6PttRekey); // S6 1.3.21: PTT pressed again and held: the main loop keys up again
+	menuSystemPopPreviousMenu();
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN; // we need immediate redraw
+}
+
+// S6 1.5.1: a screen is about to cover the TX screen (the CPS, power off), or the power goes: the call ends first, as when
+// PTT is let go. DMR and SPDR: the end of the call goes out before this returns (S6_TX_END_WAIT_MS at most).
+#define S6_TX_END_WAIT_MS 3000U // an SPDR over let go during its start (Talk Permit Delay 1500 ms) needs about 2.7 s
+void menuTxScreenEndCall(void)
+{
+	uint32_t start = ticksGetMillis();
+
+	PTTToggledDown = false;
+	endToneDue = false;
+	if (trxTransmissionEnabled)
+	{
+		soundMicHoldPtt(false);
+		txScreenStopSending();
+	}
+	while ((menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN) && trxIsTransmitting && ((ticksGetMillis() - start) < S6_TX_END_WAIT_MS))
+	{
+		vTaskDelay(1);
+	}
+}
+
+// Nothing is being sent any more (the end of a DMR or SPDR call, a refused PTT, a timeout in any mode)
+static void txScreenFinish(void)
+{
+	LedWrite(LED_RED, 0);
+
+#if defined(HAS_GPS)
+	if (SETTINGS_GPS_MODE_GET(nonVolatileSettings) > GPS_MODE_OFF)
+	{
+		gpsDataInputStartStop(true);
+	}
+#endif
+
+	// If there is a signal, lit the Green LED
+	if ((LedRead(LED_GREEN) == 0) && (trxCarrierDetected(RADIO_DEVICE_PRIMARY) || (audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF)))
+	{
+		LedWrite(LED_GREEN, 1);
+	}
+
+	if (trxGetMode() == RADIO_MODE_DIGITAL)
+	{
+		clockManagerSetRunMode(kAPP_PowerModeRun, CLOCK_MANAGER_SPEED_RUN);
+	}
+
+#if defined(S6_SPDR_SENDER)
+	s6SpdrTxEnd(); // the DMR side has finished: no SPDR call is left set up (the TX gate is closed)
+#endif
+	HRC6000ClearIsWakingState();
+	txScreenClose();
+}
+
+static void handleEvent(uiEvent_t *ev)
+{
+	// Xmiting ends
+	if ((ev->buttons & BUTTON_PTT) == 0)
+	{
+		if (trxTransmissionEnabled)
+		{
+			txScreenStopSending();
+			if (trxGetMode() == RADIO_MODE_ANALOG)
 			{
-				HRC6000ClearIsWakingState();
-
-				if (isShowingLastHeard)
-				{
-					isShowingLastHeard = false;
-					updateScreen();
-				}
+				txScreenClose();
 			}
 			// When not in analog mode, only the trxIsTransmitting flag is cleared
 			// This screen keeps getting called via the handleEvent function and goes into the else clause - below.
@@ -604,39 +778,7 @@ static void handleEvent(uiEvent_t *ev)
 			// In DMR mode, wait for the DMR system to finish before exiting
 			if (trxIsTransmitting == false)
 			{
-				if ((nonVolatileSettings.beepOptions & BEEP_TX_STOP) && (melody_play == NULL) && (HRC6000GetIsWakingState() != WAKING_MODE_FAILED))
-				{
-					soundSetMelody(MELODY_DMR_TX_STOP_BEEP);
-				}
-
-				LedWrite(LED_RED, 0);
-
-#if defined(HAS_GPS)
-				if (SETTINGS_GPS_MODE_GET(nonVolatileSettings) > GPS_MODE_OFF)
-				{
-					gpsDataInputStartStop(true);
-				}
-#endif
-
-				// If there is a signal, lit the Green LED
-				if ((LedRead(LED_GREEN) == 0) && (trxCarrierDetected(RADIO_DEVICE_PRIMARY) || (audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF)))
-				{
-					LedWrite(LED_GREEN, 1);
-				}
-
-				if (trxGetMode() == RADIO_MODE_DIGITAL)
-				{
-					clockManagerSetRunMode(kAPP_PowerModeRun, CLOCK_MANAGER_SPEED_RUN);
-				}
-
-#if defined(S6_SPDR_SENDER)
-				s6SpdrTxEnd(); // the DMR side has finished: no SPDR call is left set up (the TX gate is closed)
-#endif
-				HRC6000ClearIsWakingState();
-
-				s6PttRekeyTxEnded(&s6PttRekey); // S6 1.3.21: PTT pressed again and held: the main loop keys up again
-				menuSystemPopPreviousMenu();
-				uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN; // we need immediate redraw
+				txScreenFinish();
 			}
 		}
 
@@ -698,6 +840,17 @@ static void handleEvent(uiEvent_t *ev)
 #endif
 
 		isTransmittingTone = false;
+
+		// S6 1.5.1: the end of the 1750 Hz tone has turned the microphone on. The talk permit tone may still be to come
+		if (startBeepPlayed == false)
+		{
+			txScreenMicHoldStart();
+		}
+		fmMicHeld = soundMicHoldIsOn();
+		if (fmMicHeld)
+		{
+			HRC6000SetMic(false);
+		}
 	}
 
 	// S6 1.3.17: the Last Heard list is gone, so SK1 no longer shows it over the TX screen (isShowingLastHeard stays false)
@@ -707,6 +860,7 @@ static void handleEvent(uiEvent_t *ev)
 void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason)
 {
 	PTTToggledDown = false;
+	endToneDue = false; // S6 1.5.1: a refused PTT or a timeout has its own tone, no End-of-TX tone after it
 
 #if !defined(PLATFORM_GD77S)
 	displayClearBuf();
@@ -719,16 +873,15 @@ void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason
 		case TXSTOP_RX_ONLY:
 #if !defined(PLATFORM_GD77S)
 			displayThemeApply(THEME_ITEM_FG_ERROR_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
-			displayPrintCentered(4 + (DISPLAY_V_EXTRA_PIXELS / 4), currentLanguage->error, FONT_SIZE_4);
-			displayPrintCentered((DISPLAY_SIZE_Y - 24) - (DISPLAY_V_EXTRA_PIXELS / 4), currentLanguage->rx_only, FONT_SIZE_3);
+			displayPrintCentered(((DISPLAY_SIZE_Y / 2) - 12), currentLanguage->rx_only, FONT_SIZE_4); // S6 1.5.2 (spec 2.8): only the text, as the others
 #endif
-			xmitErrorTimer = (100 * 10U);
+			xmitErrorTimer = S6_PTT_DENY_MIN_MS;
 			break;
 
 		case TXSTOP_NO_KEY: // TYT project: the key of the channel is not in the radio
 			displayThemeApply(THEME_ITEM_FG_ERROR_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
 			displayPrintCentered(((DISPLAY_SIZE_Y / 2) - 12), "No Key", FONT_SIZE_4);
-			xmitErrorTimer = (100 * 10U);
+			xmitErrorTimer = S6_PTT_DENY_MIN_MS;
 			break;
 
 #if defined(ENABLE_SPDR)
@@ -737,11 +890,11 @@ void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason
 			displayThemeApply(THEME_ITEM_FG_ERROR_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
 			displayPrintCentered(((DISPLAY_SIZE_Y / 2) - 26), "SPDR", FONT_SIZE_4);
 			displayPrintCentered(((DISPLAY_SIZE_Y / 2) + 2), "Error", FONT_SIZE_4);
-			xmitErrorTimer = (100 * 10U);
+			xmitErrorTimer = S6_PTT_DENY_MIN_MS;
 			break;
 
 		case TXSTOP_SPDR_NO_SENDER: // SPDR: no text (none approved); the deny tone only
-			xmitErrorTimer = (100 * 10U);
+			xmitErrorTimer = S6_PTT_DENY_MIN_MS;
 			break;
 
 #endif
@@ -749,7 +902,7 @@ void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason
 			displayThemeApply(THEME_ITEM_FG_ERROR_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
 			displayPrintCentered(((DISPLAY_SIZE_Y / 2) - 26), "Channel", FONT_SIZE_4);
 			displayPrintCentered(((DISPLAY_SIZE_Y / 2) + 2), "Busy", FONT_SIZE_4);
-			xmitErrorTimer = (100 * 10U);
+			xmitErrorTimer = S6_PTT_DENY_MIN_MS;
 			break;
 
 		case TXSTOP_TIMEOUT:
@@ -758,10 +911,6 @@ void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason
 			displayPrintCentered(((DISPLAY_SIZE_Y - FONT_SIZE_4_HEIGHT) / 2), currentLanguage->timeout, FONT_SIZE_4);
 #endif
 
-			if (menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN)
-			{
-				mto = ev->time;
-			}
 			break;
 	}
 

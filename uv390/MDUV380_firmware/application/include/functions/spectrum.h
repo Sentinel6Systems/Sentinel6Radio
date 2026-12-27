@@ -140,19 +140,6 @@ bool spectrumWriteRegRaw(uint8_t reg, uint8_t hi, uint8_t lo);
  * flashing between A and B would change far more than the dwell. 0 = stock behaviour. */
 extern uint16_t spectrumScanAnalogDwellMs;
 
-/* ---- built-in VFO sweep step time ----
- * uiVFOMode's spectrum display (long-press # in VFO mode) uses a hardcoded 25 ms per
- * sample. With 160 samples that is a 4.0 s sweep. The measured settle requirement is
- * ~4.4 ms, so 25 ms is roughly 5x more than the hardware needs.
- *
- * Runtime override so the two can be compared live on one firmware image instead of
- * across two flashes -- a rebuild between conditions would change far more than the
- * dwell. 0 = the stock 25 ms. Same floor applies as for the scanner: do not go below
- * 6 ms. Note the sweep reads RSSI directly rather than through the squelch comparison,
- * so it may tolerate a shorter dwell than the scanner does -- worth measuring, not
- * assuming. */
-extern uint16_t spectrumSweepStepTimeMs;
-
 /* ---- scan settling interval ----
  * SCAN_FREQ_CHANGE_SETTLING_INTERVAL is 1, i.e. the scanner starts testing the squelch
  * one main-loop tick (~1 ms) after the retune. That was harmless while a full screen

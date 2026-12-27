@@ -49,6 +49,15 @@ void s6SpdrGatePositionTickets(void)
 #endif
 }
 
+void s6SpdrGateBothTickets(bool location)
+{
+	if (s6SpdrGate == S6_SPDR_GATE_LAST_BURST)
+	{
+		s6SpdrGateTickets = (uint8_t)(location ? (2U + (2U * S6_SPDR_GATE_POS_BURSTS)) : 2U);
+		s6SpdrGateWindowMs = S6_SPDR_GATE_LAST_MS + (s6SpdrGateTickets * (S6_SPDR_GATE_POS_STEP_MS / 2U));
+	}
+}
+
 void s6SpdrGateClose(void)
 {
 	s6SpdrGate = S6_SPDR_GATE_CLOSED;

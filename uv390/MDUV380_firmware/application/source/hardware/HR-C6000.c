@@ -35,6 +35,7 @@
 #if defined(SPDR_C2_TIMING)
 #include "dmr_codec/spdr_c2_timing.h"
 #endif
+#include "functions/s6_dmr_busy.h"
 #include "functions/settings.h"
 #if defined(USING_EXTERNAL_DEBUGGER)
 #include "SeggerRTT/RTT/SEGGER_RTT.h"
@@ -53,6 +54,7 @@
 #include "hardware/radioHardwareInterface.h"
 #include "functions/s6_spdr_tx.h"
 #include "functions/s6_spdr_rx.h"
+#include "functions/s6_spdr_both_rx.h"
 #include "crypto/spdr_pos.h" // S6 1.3.63: the SPDR position packet's data types
 #include "functions/s6_spdr_gate.h"
 #include "functions/s6_spdr_start.h"
@@ -327,6 +329,7 @@ static struct
 };
 
 volatile int slotState = DMR_STATE_IDLE;
+static s6DmrBusy_t s6DmrBusy = { .call = false, .at = 0 }; // S6 1.5.1: a DMR call is in progress on the channel (Admit Criteria)
 volatile ticksTimer_t readDMRRSSITimer = { 0, 0 };
 volatile bool updateLastHeard = false;
 volatile int dmrMonitorCapturedTS = -1;
@@ -342,7 +345,20 @@ static bool hrc6000AesTxTailActive(void);
 #if defined(S6_SPDR_SENDER)
 // SPDR stage 3: an SPDR call is being sent (set up by the TX screen; the hotspot never sends one)
 static uint8_t s6PreHeaders; // S6 1.3.66: voice LC headers sent in this start
-static int s6PreBurst;       // and the position packet's bursts (0-3)
+static uint8_t s6PreBurst;   // S6 1.5.2: and the bursts of P3 to P9 (functions/s6_spdr_start.h)
+static bool s6SyncChanged;   // S6 1.5.2 (3200): the sync word of the sender is not the one of a handheld
+static s6DmrBusy_t s6DmrBusyOther = { .call = false, .at = 0 }; // S6 1.5.2: as s6DmrBusy, for the time slot that is not the channel's
+static void hrc6000SyncOfHandheld(void)
+{
+	s6BothSyncDone();
+	if (s6SyncChanged)
+	{
+		SPI0WritePageRegByteArray(0x01, 0x04, s6BothSyncHandheld, 6);
+		s6SyncChanged = false;
+	}
+}
+static void hrc6000SpdrBothSlot(void);
+static bool hrc6000SpdrBothRx(int rxSyncClass, int rxDataType);
 static inline bool hrc6000SpdrTx(void)
 {
 	return (s6SpdrTxActive() && (settingsUsbMode != USB_MODE_HOTSPOT));
@@ -370,6 +386,7 @@ static HRC6000_Tone1Config_t savedTone1Config = { .Mode = 0, .Dev = 0, .D1 = 0 }
 static volatile bool s6DmrPosArmed = false; // S6 1.3.5: set per transmission by HRC6000SetDmrPosition()
 // S6 1.3.42: the key-up of a keyed channel was stopped before anything went out (the encryption did not engage)
 static volatile bool keyedTxRefused = false;
+static volatile bool spdrRestartRefused = false; // S6 1.5.2: an SPDR call that had sent voice was to start again
 // S6 1.3.42: this transmission is set up (DMR_STATE_TX_START_1 passed) and whether it is encrypted, for the key icon
 static volatile bool txArmed = false;
 static volatile bool txArmedEncrypted = false;
@@ -507,13 +524,19 @@ void HRC6000FlushMusic(void)
 	SPI0WritePageRegByteArray(0x03, 0x00, spi_values, SIZE_OF_FILL_BUFFER);
 	SPI0WritePageRegByte(0x04, 0x06, 0x20);				//reset open music mode
 
-	HRC6000SetDmrRxGain(getVolumeControl());			//restore gain to the volume control setting
+	HRC6000SetDmrRxGain(soundGetVolumeGain());			//restore gain to the volume control setting
 }
 
 
 void HRC6000SetMicGainDMR(uint8_t gain)
 {
 	SPI0WritePageRegByte(0x04, 0xE4, 0x20 + gain);
+}
+
+// S6 1.5.1: a DMR call with the channel's Color Code is being received (not a repeater's idle bursts after a call)
+bool HRC6000CallInProgress(void)
+{
+	return s6DmrBusyNow(&s6DmrBusy, ticksGetMillis());
 }
 
 static inline bool hrc6000CrcIsValid(void)
@@ -594,7 +617,7 @@ bool HRC6000CheckTalkGroupFilter(void)
 		.callIsSpdr          = hrc.rxCallIsSpdr,
 		.receivedTgOrPcId    = hrc.receivedTgOrPcId,
 		.ownDmrId            = trxDMRID,
-		.selectedTgOrPcId    = trxTalkGroupOrPcId,
+		.selectedTgOrPcId    = channelGroupHeard(), // S6 1.5.2: the channel's Contact, also while a private call is answered
 		.privateCallsAllowed = (nonVolatileSettings.privateCalls != 0),
 		.monitor             = monitorModeData.isEnabled,
 		.rxGroupTGs          = currentRxGroupData.NOT_IN_CODEPLUG_contactsTG,
@@ -706,7 +729,7 @@ static void hrc6000HandleLCData(void)
 		// S6 1.3.34 (R2, R3): a group or private call LC says which protocol the call is
 		if ((LCBuf[0] == TG_CALL_FLAG) || (LCBuf[0] == PC_CALL_FLAG))
 		{
-			hrc.rxCallIsSpdr = (LCBuf[1] == S6_RXF_SPDR_FID);
+			hrc.rxCallIsSpdr = s6RxFidIsSpdr(LCBuf[1]); // S6 1.5.2: an SPDR key header with any mark too
 		}
 
 		dmrAesRxPI(LCBuf, LC_DATA_LENGTH);
@@ -1045,6 +1068,10 @@ static inline void hrc6000SysReceivedDataInt(void)
 	{
 		uint8_t pos12[LC_DATA_LENGTH];
 
+		if ((rxDataType == SPDR_POS_DT_RATE12) || hrc6000CrcIsValid())
+		{
+			s6DmrBusyBurst(&s6DmrBusy, ticksGetMillis(), true, rxDataType); // S6 1.5.1: the packet after the terminator is still the over
+		}
 		if (slotState == DMR_STATE_IDLE)
 		{
 			hrc6000SpdrRxSetChannel(); // the channel's key and IDs, as for a call
@@ -1060,6 +1087,13 @@ static inline void hrc6000SysReceivedDataInt(void)
 	}
 #endif
 
+#if defined(S6_SPDR_SENDER)
+	if (hrc6000SpdrBothRx(rxSyncClass, rxDataType))
+	{
+		return; // S6 1.5.2: a burst of the other time slot, or an end mark at 3200: nothing for the code below
+	}
+#endif
+
 	if (((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)) &&
 			((rxPrivacyIndicator != 0) || (hrc6000CrcIsValid() == false) || (hrc6000CheckColourCodeFilter() == false)))
 	{
@@ -1068,6 +1102,12 @@ static inline void hrc6000SysReceivedDataInt(void)
 	}
 
 	hrc.tickCount = 0;
+
+	// S6 1.5.1: Admit Criteria: a call, or only a repeater that keeps itself on the air?
+	if ((hrc.transmissionEnabled == false) && (slotState < DMR_STATE_TX_START_1) && hrc6000CrcIsValid() && hrc6000CheckColourCodeFilter())
+	{
+		s6DmrBusyBurst(&s6DmrBusy, ticksGetMillis(), (rxSyncClass == SYNC_CLASS_DATA), rxDataType);
+	}
 
 #if defined(S6_SPDR_SENDER)
 	// SPDR stage 4: on an SPDR channel the SPDR receiver gets the headers, the voice bursts and the terminator
@@ -1614,6 +1654,13 @@ void hrc6000TxBurstCallback(void)
 void hrc6000TimeslotInterruptHandler(void)
 {
 	//this check needs to be immediately at the start of the ISR to try to keep the Tx Burst length as close as possible to 30ms.
+#if defined(S6_SPDR_SENDER)
+	if (s6BothIsOn())
+	{
+		// S6 1.5.2 (3200): the burst written at the last interrupt starts now: no gap in the carrier
+	}
+	else
+#endif
 	if((trxIsTransmittingDMR) && ( ticksGetMillis() - trxDMRstartTime > 20 ))				// The MDUV380 doesn't have the hardware for the Rx Interrupt so we turn off the tx from here instead if it has been on for at least 20ms
 	{
 		hrc6000RxInterruptHandler();
@@ -1724,6 +1771,28 @@ void hrc6000TimeslotInterruptHandler(void)
 	SEGGER_RTT_printf(0, "state:%d\n",slotState);
 #endif
 
+#if defined(S6_SPDR_SENDER)
+	if (slotState == DMR_STATE_TX_BOTH)
+	{
+		hrc6000SpdrBothSlot(); // after the last burst: DMR_STATE_TX_END_2, below
+	}
+	if (((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2)) && s6R32DrainedTake() && (hrc.transmissionEnabled == false))
+	{
+		// S6 1.5.2: the end mark of a call at 3200 was heard, and now the last of its sound is out
+		if (currentRadioDevice->trxDMRModeRx == DMR_MODE_DMO)
+		{
+			slotState = DMR_STATE_RX_END;
+		}
+		else
+		{
+			audioAmpDisable(AUDIO_AMP_CHANNEL_RF); // as for an end mark at the other rates
+			if ((soundMelodyIsPlaying() == false))
+			{
+				soundTerminateSound();
+			}
+		}
+	}
+#endif
 	switch (slotState)
 	{
 		case DMR_STATE_RX_1: // Start RX (first step)
@@ -1796,7 +1865,13 @@ void hrc6000TimeslotInterruptHandler(void)
 					uiDataGlobal.rxBeepState &= ~(RX_BEEP_TALKER_IDENTIFIED | RX_BEEP_TALKER_HAS_ENDED_EXEC);
 				}
 
+#if defined(S6_SPDR_SENDER)
+				// S6 1.5.2: a call at 3200 fills both time slots (spec 8b.16): on an SPDR channel both are heard, until a call at
+				// another rate plays
+				SPI0WritePageRegByte(0x04, 0x41, ((hrc6000RxChannelIsSpdr() && s6SpdrRxWantsBoth()) ? 0x50 : 0x00));
+#else
 				SPI0WritePageRegByte(0x04, 0x41, 0x00); // No Transmit or receive in next timeslot
+#endif
 				slotState = DMR_STATE_RX_2;
 			}
 
@@ -1880,6 +1955,13 @@ void hrc6000TimeslotInterruptHandler(void)
 				// header, no voice, no terminator. The TX screen sees it (hrc6000KeyedTxRefusedTake) and ends the key-up
 				// with "No Key"; the transmitter goes back to receive.
 #if defined(S6_SPDR_SENDER)
+				// S6 1.5.2: the DMR chip went silent in an SPDR call and the slot machine starts again. A call that has
+				// sent voice is not started again. It ends: "SPDR Error"
+				if (hrc6000SpdrTx() && s6SpdrTxVoiceSent())
+				{
+					spdrRestartRefused = true;
+					s6SpdrTxEnd(); // wiped, the gate closed
+				}
 				bool spdrActive = hrc6000SpdrTx();
 #else
 				bool spdrActive = false;
@@ -1895,6 +1977,23 @@ void hrc6000TimeslotInterruptHandler(void)
 				txArmedEncrypted = ((dmrAesTxActive() != 0) || (dmrPrivTxActive() != 0) || spdrActive);
 				txArmed = true;
 			}
+#if defined(S6_SPDR_SENDER)
+			if (s6SpdrTxIsBoth()) // S6 1.5.2: 3200, both time slots: slot 1 comes first, whatever the channel's slot is
+			{
+				s6SpdrTxBothStart();
+				trxIsTransmitting = true;
+				slotState = DMR_STATE_TX_BOTH;
+				if ((currentRadioDevice->trxDMRModeTx == DMR_MODE_RMO) && (trxGetDMRTimeSlot() != 0))
+				{
+					SPI0WritePageRegByte(0x04, 0x41, 0x00); // through a repeater the next slot is the channel's: slot 2. One slot later
+				}
+				else
+				{
+					hrc6000SpdrBothSlot();
+				}
+				break;
+			}
+#endif
 			{
 				hrc6000SendPcOrTgLCHeader(); // after dmrAesTxStart so the LC carries the encryption SO/FID
 				SPI0WritePageRegByte(0x04, 0x41, 0x80);    // Transmit during next Timeslot
@@ -1902,6 +2001,9 @@ void hrc6000TimeslotInterruptHandler(void)
 			}
 			trxIsTransmitting = true;
 			slotState = DMR_STATE_TX_START_2;
+			break;
+
+		case DMR_STATE_TX_BOTH: // S6 1.5.2: done above, before the switch
 			break;
 
 		case DMR_STATE_TX_START_2: // Start TX (third step)
@@ -1930,6 +2032,17 @@ void hrc6000TimeslotInterruptHandler(void)
 				hrc.deferredUpdateBufferInPtr = deferredUpdateBuffer;
 				soundReceiveData();
 			}
+#if defined(S6_SPDR_SENDER)
+			// S6 1.5.2: an SPDR over: two headers are out. More of them while a longer Talk Permit Delay runs, then P3 to
+			// P9 (functions/s6_spdr_start.h)
+			if (hrc6000SpdrTx())
+			{
+				hrc.TAPhase = 0;
+				s6PreHeaders = S6_SPDR_START_HEADERS_MIN;
+				s6PreBurst = 0;
+				slotState = DMR_STATE_TX_PRE_2;
+			}
+#endif
 			break;
 
 		case DMR_STATE_TX_START_5: // Start TX (sixth step)
@@ -1941,16 +2054,6 @@ void hrc6000TimeslotInterruptHandler(void)
 			// Encrypted call: the stock TYT sends three Voice LC headers and then ONE PI Header,
 			// right before voice burst A (S219.43, 0x0805b04e..0x0805b1e2). Do the same.
 			slotState = hrc6000PiCall() ? DMR_STATE_TX_START_6 : DMR_STATE_TX_1;
-#if defined(S6_SPDR_SENDER)
-			// S6 1.3.66: an SPDR over goes on with headers until the talk permit tone is nearly over, then its position
-			// packet, then the PI header (functions/s6_spdr_start.h)
-			if (hrc6000SpdrTx())
-			{
-				s6PreHeaders = S6_SPDR_START_HEADERS_MIN;
-				s6PreBurst = 0;
-				slotState = DMR_STATE_TX_PRE_1;
-			}
-#endif
 			break;
 
 #if defined(S6_SPDR_SENDER)
@@ -1959,7 +2062,16 @@ void hrc6000TimeslotInterruptHandler(void)
 			slotState = DMR_STATE_TX_PRE_2;
 			break;
 
-		case DMR_STATE_TX_PRE_2: // S6 1.3.66, SPDR: one more voice LC header, or one burst of the position packet
+		case DMR_STATE_TX_PRE_2: // S6 1.5.2, SPDR: one more voice LC header, or one burst of P3 to P8
+			if (hrc6000SpdrTx() == false)
+			{
+				// S6 1.5.2: the call was wiped in the middle of its start: nothing more goes out,
+				// and no header is written
+				SPI0WritePageRegByte(0x04, 0x41, 0x00);
+				trxIsTransmitting = false;
+				slotState = DMR_STATE_TX_END_2;
+				break;
+			}
 			SPI0WritePageRegByte(0x04, 0x41, 0x80);     // Transmit during next Timeslot
 			if ((s6PreBurst == 0) && s6SpdrStartMoreHeaders(ticksGetMillis(), s6SpdrTxVoiceAtGet(), s6PreHeaders))
 			{
@@ -1969,21 +2081,29 @@ void hrc6000TimeslotInterruptHandler(void)
 			}
 			else
 			{
-				uint8_t pos12[LC_DATA_LENGTH];
+				uint8_t burst12[LC_DATA_LENGTH];
+				bool packet = s6SpdrTxPositionStartBurst(s6PreBurst, burst12); // false: not its place, or GPS off
 
-				if (s6SpdrTxPositionStartBurst(s6PreBurst, pos12))
+				switch (s6SpdrStartBurst(s6PreBurst, packet))
 				{
-					SPI0WritePageRegByteArray(0x02, 0x00, pos12, LC_DATA_LENGTH);
-					SPI0WritePageRegByte(0x04, 0x50, ((s6PreBurst == 0) ? 0x60 : 0x70)); // data header / rate 1/2 data
+					case S6_SPDR_BURST_PACKET:
+						SPI0WritePageRegByteArray(0x02, 0x00, burst12, LC_DATA_LENGTH);
+						SPI0WritePageRegByte(0x04, 0x50, ((s6PreBurst == 0) ? 0x60 : 0x70)); // data header / rate 1/2 data
+						break;
+					case S6_SPDR_BURST_KEY:
+						memcpy(burst12, s6SpdrTxPi10(), 10);
+						burst12[1] = s6SpdrStartMark(s6PreBurst); // how long until the voice (protocol 6.4)
+						SPI0WritePageRegByteArray(0x02, 0x00, burst12, 10);
+						SPI0WritePageRegByte(0x04, 0x50, 0x00); // Data Type 0000 (PI Header)
+						break;
+					case S6_SPDR_BURST_HEADER:
+						hrc6000SendPcOrTgLCHeader(); // again: the burst before it can have been the packet's or a key
+						SPI0WritePageRegByte(0x04, 0x50, 0x10); // Data Type 0001 (Voice LC Header)
+						break;
 				}
-				else
-				{
-					// No packet (GPS off): a voice LC header in its place, so the over starts at the same time
-					SPI0WritePageRegByte(0x04, 0x50, 0x10);
-				}
-				memset(pos12, 0, sizeof(pos12));
+				memset(burst12, 0, sizeof(burst12));
 				s6PreBurst++;
-				slotState = ((s6PreBurst >= (int)SPDR_POS_BURSTS) ? DMR_STATE_TX_START_6 : DMR_STATE_TX_PRE_1);
+				slotState = ((s6PreBurst >= (S6_SPDR_START_BURSTS - 1U)) ? DMR_STATE_TX_START_6 : DMR_STATE_TX_PRE_1); // then P9
 			}
 			break;
 #endif
@@ -1997,6 +2117,12 @@ void hrc6000TimeslotInterruptHandler(void)
 				hrc.ambeBufferCount = 0;
 				hrc.deferredUpdateBufferOutPtr = deferredUpdateBuffer;
 				hrc.deferredUpdateBufferInPtr = deferredUpdateBuffer;
+#if defined(S6_SPDR_SENDER)
+				if (hrc6000SpdrTx())
+				{
+					soundMicHoldFor(S6_SPDR_START_MIC_MS); // S6 1.5.2 (spec 5.2): also with the tone off: silence until the first voice burst
+				}
+#endif
 				soundReceiveData();
 			}
 			break;
@@ -2022,7 +2148,11 @@ void hrc6000TimeslotInterruptHandler(void)
 
 		case DMR_STATE_TX_1: // Ongoing TX (inactive timeslot)
 			SPI0WritePageRegByte(0x04, 0x41, 0x00);
-			if ((hrc.transmissionEnabled == false) && (hrc.txSequence == 0))
+			if ((hrc.transmissionEnabled == false) && (hrc.txSequence == 0)
+#if defined(S6_SPDR_SENDER)
+					&& ((hrc6000SpdrTx() == false) || s6SpdrMayEnd(s6SpdrTxRounds())) // S6 1.5.2: a short press: two rounds
+#endif
+				)
 			{
 				slotState = DMR_STATE_TX_END_1;        // only exit here to ensure staying in the correct timeslot
 			}
@@ -2252,6 +2382,7 @@ void hrc6000TimeslotInterruptHandler(void)
 		case DMR_STATE_TX_END_3_DMO:
 #if defined(S6_SPDR_SENDER)
 			s6SpdrGateClose(); // M1: the terminator has gone out
+			hrc6000SyncOfHandheld();
 #endif
 			txArmed = false; // S6 1.3.42: the key icon of the transmission goes
 			slotState = DMR_STATE_IDLE;
@@ -2271,6 +2402,7 @@ void hrc6000TimeslotInterruptHandler(void)
 		case DMR_STATE_TX_END_3_RMO:
 #if defined(S6_SPDR_SENDER)
 			s6SpdrGateClose(); // M1: the terminator has gone out
+			hrc6000SyncOfHandheld();
 #endif
 			txArmed = false; // S6 1.3.42: the key icon of the transmission goes
 			LedWrite(LED_GREEN, 1);
@@ -2442,6 +2574,8 @@ static void hrc6000InitDigitalState(void)
 	hrc.interruptTimeout = 0;
 #if defined(S6_SPDR_SENDER)
 	s6SpdrGateEndTicket(); // M1: the slot machine is reset; an unused terminator ticket ends (a call set up stays)
+	s6BothOff();            // S6 1.5.2 (3200): the transmitter is not held on any more
+	hrc6000SyncOfHandheld();
 	s6SpdrTxPositionDropPending(); // 1.3.63: a position packet not yet sent after the terminator is dropped
 #endif
 	slotState = DMR_STATE_IDLE;
@@ -2652,6 +2786,7 @@ static uint8_t hrc6000ResolveAesTxKeyId(void)
 // record, not the tuned one's. The receive side (timeslot ISR) keeps the tuned channel's key meanwhile.
 static volatile int16_t aesRxHeldKeyId = -1;
 static volatile int8_t rxHeldSpdr = -1; // S6 1.3.34: whether the tuned channel is SPDR, held the same way
+static volatile int8_t rxHeldKeyed = -1; // S6 1.5.1: whether the tuned channel names a key, held the same way
 
 static bool hrc6000CurrentChannelIsSpdr(void)
 {
@@ -2659,16 +2794,25 @@ static bool hrc6000CurrentChannelIsSpdr(void)
 			s6SpdrChannelIs(currentChannelData->NOT_IN_CODEPLUG_flag));
 }
 
+static bool hrc6000CurrentChannelNamesKey(void)
+{
+	// the record's mode, not the receiver's: Monitor turns the receiver of an FM channel to DMR, and an FM channel has no key
+	return ((currentChannelData != NULL) && (currentChannelData->chMode == RADIO_MODE_DIGITAL) &&
+			s6ChannelNamesKey((codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_OPTIONAL_DMRID) != 0), currentChannelData->encrypt));
+}
+
 void dmrAesRxHoldTunedKey(void)
 {
 	aesRxHeldKeyId = hrc6000ResolveAesTxKeyId(); // called while currentChannelData is still the tuned channel
 	rxHeldSpdr = (hrc6000CurrentChannelIsSpdr() ? 1 : 0);
+	rxHeldKeyed = (hrc6000CurrentChannelNamesKey() ? 1 : 0);
 }
 
 void dmrAesRxReleaseTunedKey(void)
 {
 	aesRxHeldKeyId = -1;
 	rxHeldSpdr = -1;
+	rxHeldKeyed = -1;
 }
 
 // S6 1.3.34 (R2, R3): the receiver's channel, also while the scan's screen code shows another one
@@ -2691,7 +2835,7 @@ static void hrc6000SpdrRxSetChannel(void)
 {
 	uint8_t keyNo = hrc6000ResolveAesRxKeyId();
 	const uint8_t *key = (s6SpdrKeyNumberOk(keyNo) ? dmr_aes_key_ptr(keyNo) : NULL);
-	s6SpdrRxChannel(key, trxDMRID, (trxTalkGroupOrPcId & 0xFFFFFFU), currentRxGroupData.NOT_IN_CODEPLUG_contactsTG,
+	s6SpdrRxChannel(key, trxDMRID, (channelGroupHeard() & 0xFFFFFFU), currentRxGroupData.NOT_IN_CODEPLUG_contactsTG,
 			currentRxGroupData.NOT_IN_CODEPLUG_numTGsInGroup);
 }
 
@@ -2767,6 +2911,254 @@ static bool hrc6000SpdrRxData(int rxSyncClass, int rxDataType)
 }
 #endif
 
+#if defined(S6_SPDR_SENDER)
+/* ---- S6 1.5.2: SPDR at 3200, one call in both time slots (spec 8b.16) */
+
+// Slot interrupt: writes the burst of the next slot. After the last one: DMR_STATE_TX_END_2, in the same interrupt
+static bool hrc6000SpdrBothSync(uint8_t slot)
+{
+	s6SyncChanged = true;
+	return (SPI0WritePageRegByteArray(0x01, 0x04, s6BothSyncSlot[slot - 1U], 6) == kStatus_Success);
+}
+
+// From the ms tick, which can come in the middle of another write to the chip: then the word is written 1 ms later
+void HRC6000SpdrBothTick(uint32_t now)
+{
+	uint8_t slot = s6BothSyncDue(now);
+
+	if ((slot != 0U) && hrc6000SpdrBothSync(slot))
+	{
+		s6BothSyncDone();
+	}
+}
+
+static void hrc6000SpdrBothSlot(void)
+{
+	s6SpdrBothBurst_t b;
+
+	if (s6BothSyncPlanned() != 0U) // the tick found the chip busy each time: the burst of this word starts now
+	{
+		(void)hrc6000SpdrBothSync(s6BothSyncPlanned());
+		s6BothSyncDone();
+	}
+
+	if (s6SpdrTxBothNext(ticksGetMillis(), hrc.transmissionEnabled, &b) == false)
+	{
+		s6BothOff(); // the burst that starts now is the last one: it is still sent whole
+		SPI0WritePageRegByte(0x04, 0x41, 0x00);
+		slotState = DMR_STATE_TX_END_2;
+		return;
+	}
+
+	// To a repeater the sync of a handheld; from radio to radio the direct mode sync of the slot
+	if (currentRadioDevice->trxDMRModeTx == DMR_MODE_RMO)
+	{
+		hrc6000SyncOfHandheld();
+	}
+	else
+	{
+		if (s6BothIsOn())
+		{
+			s6BothSyncPlan(ticksGetMillis(), b.slot); // the burst before it still needs its own word
+		}
+		else
+		{
+			(void)hrc6000SpdrBothSync(b.slot); // the first burst
+		}
+	}
+
+	uint8_t type = 0x10; // 0001, voice LC header
+	switch (b.what)
+	{
+		case S6_BOTH_KEY:
+			SPI0WritePageRegByteArray(0x02, 0x00, b.data, 10); // the chip adds the check field
+			type = 0x00; // 0000, PI header
+			break;
+
+		case S6_BOTH_LOCATION:
+			SPI0WritePageRegByteArray(0x02, 0x00, b.data, LC_DATA_LENGTH);
+			type = ((b.part == 0U) ? 0x60 : 0x70); // data header, rate 1/2 data
+			break;
+
+		case S6_BOTH_VOICE:
+			if ((b.slot == 1U) && (b.letter == 0U))
+			{
+				SPI0WritePageRegByteArray(0x02, 0x00, b.lc9, 9); // the call header in the middle fields of this round
+			}
+			SPI1WritePageRegByteArray(0x03, 0x00, b.data, AMBE_AUDIO_LENGTH);
+			type = (uint8_t)(0x08 + (b.letter << 4));
+			break;
+
+		case S6_BOTH_END:
+			SPI0WritePageRegByteArray(0x02, 0x00, b.data, 9);
+			SPI1WritePageRegByteArray(0x03, 0x00, SILENCE_AUDIO, AMBE_AUDIO_LENGTH);
+			type = 0x20; // 0010, terminator with LC
+			break;
+
+		default:
+			SPI0WritePageRegByteArray(0x02, 0x00, b.data, 9);
+			break;
+	}
+	SPI0WritePageRegByte(0x04, 0x41, 0x80); // transmit in the next slot, this one or the other
+	SPI0WritePageRegByte(0x04, 0x50, type);
+	s6BothOn(ticksGetMillis());
+	memset(&b.data, 0, sizeof(b.data));
+
+	if (b.micStart)
+	{
+		hrc.ambeBufferCount = 0;
+		hrc.deferredUpdateBufferOutPtr = deferredUpdateBuffer;
+		hrc.deferredUpdateBufferInPtr = deferredUpdateBuffer;
+		soundMicHoldFor(S6_SPDR_START_MIC_MS); // as at the other rates (DMR_STATE_TX_START_6)
+		soundReceiveData();
+	}
+}
+
+// How sure the chip is of each bit of the burst it has just received: page 2 from 0xA8 or from 0x1C8, one byte a bit. The
+// layout there is checked on every burst: the signs must be the bits that the chip
+// decided. If they are not, every bit counts the same.
+static void hrc6000BurstCertainty(const uint8_t *hard27, int8_t soft216[SPDR32_BURST_BITS])
+{
+	static const uint16_t FROM[] = { 0xA8 + 48, 0x1C8 + 48, 0xA8, 0x1C8 }; // the middle field first, or in its place
+	static uint8_t layout = 0U;
+	uint8_t raw[72];
+
+	for (unsigned t = 0; t < 4U; t++)
+	{
+		unsigned l = ((layout + t) & 3U), at = 0U;
+		bool good = true;
+
+		while (good && (at < SPDR32_BURST_BITS))
+		{
+			unsigned n = 36U;
+			uint16_t reg = (uint16_t)(FROM[l] + at + (((l >= 2U) && (at >= 108U)) ? 48U : 0U));
+
+			good = ((SPI0ReadPageRegByteArrayExtended(0x02, reg, raw, (uint8_t)n) == kStatus_Success) &&
+					(s6R32Agree(hard27, raw, at, n) >= (n - 2U)));
+			for (unsigned i = 0; good && (i < n); i++)
+			{
+				good = (good && (raw[i] < 0x40U));
+				soft216[at + i] = s6R32Value(raw[i]);
+			}
+			at += n;
+		}
+		if (good)
+		{
+			unsigned some = 0U;
+
+			for (unsigned i = 0; i < SPDR32_BURST_BITS; i++)
+			{
+				some += (unsigned)((soft216[i] < 0) ? -soft216[i] : soft216[i]);
+			}
+			if (some > (SPDR32_BURST_BITS * 8U)) // a clean bit is 24: a page of zeros or of small numbers tells nothing
+			{
+				layout = (uint8_t)l;
+				memset(raw, 0, sizeof(raw));
+				return;
+			}
+		}
+	}
+	memset(raw, 0, sizeof(raw));
+	s6R32Hard(hard27, soft216);
+}
+
+// From hrc6000SysReceivedDataInt(), on an SPDR channel. True: nothing of this burst is for the code of the other rates (it
+// is of the slot that is not the channel's, or an end mark of a call at 3200). Bursts of the channel's slot go on there: they
+// give both receivers their headers
+static bool hrc6000SpdrBothRx(int rxSyncClass, int rxDataType)
+{
+	uint8_t buf[AMBE_AUDIO_LENGTH];
+	int8_t soft[SPDR32_BURST_BITS];
+	bool listening = ((slotState == DMR_STATE_RX_1) || (slotState == DMR_STATE_RX_2));
+	bool other = (slotState == DMR_STATE_RX_2);
+	bool good = (hrc6000CrcIsValid() && hrc6000CheckColourCodeFilter());
+	bool plays = s6SpdrRxIsBoth();
+
+	if ((settingsUsbMode == USB_MODE_HOTSPOT) || hrc.transmissionEnabled || (slotState >= DMR_STATE_TX_START_1) || (hrc6000RxChannelIsSpdr() == false))
+	{
+		return false;
+	}
+
+	if (rxSyncClass == SYNC_CLASS_DATA)
+	{
+		if (good && other)
+		{
+			s6DmrBusyBurst(&s6DmrBusyOther, ticksGetMillis(), true, rxDataType);
+		}
+		if (good && (rxDataType <= 2) && (SPI0ReadPageRegByteArray(0x02, 0x00, buf, LC_DATA_LENGTH) == kStatus_Success))
+		{
+			if (rxDataType == 2) // end mark: of the call at 3200? Also in the pause after it, so none starts a new reception
+			{
+				if (s6R32End(buf))
+				{
+					hrc.tickCount = 0;
+					s6DmrBusyClear(&s6DmrBusy);
+					s6DmrBusyClear(&s6DmrBusyOther);
+					return true;
+				}
+			}
+			else if (other)
+			{
+				if (rxDataType == 0)
+				{
+					s6R32Pi(buf);
+				}
+				else
+				{
+					s6R32Lc(buf);
+				}
+			}
+		}
+		return other;
+	}
+
+	int sequenceNumber = (rxDataType & 0x07);
+	// While a call at 3200 plays, a burst with a damaged middle field counts too: the receiver knows the letter that is due
+	if ((listening == false) || (sequenceNumber < 1) || (sequenceNumber > 6) || ((good == false) && (plays == false)) || (s6SpdrRxWantsBoth() == false))
+	{
+		return other;
+	}
+	if (good && other)
+	{
+		s6DmrBusyBurst(&s6DmrBusyOther, ticksGetMillis(), false, rxDataType);
+	}
+	if (SPI1ReadPageRegByteArray(0x03, 0x00, buf, AMBE_AUDIO_LENGTH) == kStatus_Success)
+	{
+		hrc6000BurstCertainty(buf, soft);
+		s6R32Burst((uint8_t)(sequenceNumber - 1), soft);
+	}
+	if (good && other && (SPI0ReadPageRegByteArray(0x02, 0x00, buf, LC_DATA_LENGTH) == kStatus_Success))
+	{
+		s6R32Lc(buf); // the call header from the middle fields
+	}
+	memset(buf, 0, sizeof(buf));
+	memset(soft, 0, sizeof(soft));
+	if (good && plays)
+	{
+		hrc.tickCount = 0;
+		hrc.ccHold = true;
+		hrc.hasAudioData = true;
+		if ((audioAmpGetStatus() & AUDIO_AMP_CHANNEL_RF) == 0)
+		{
+			audioAmpEnable(AUDIO_AMP_CHANNEL_RF);
+		}
+		if (currentRadioDevice->trxDMRModeRx == DMR_MODE_RMO)
+		{
+			hrc.dmrMonitorCapturedTimeout = hrc6000GetTSTimeoutValue();
+		}
+	}
+	return other;
+}
+
+// Before a call at 3200: is a call in progress in one of the two time slots? (spec 8b.16)
+bool HRC6000CallInEitherSlot(void)
+{
+	uint32_t now = ticksGetMillis();
+
+	return (s6DmrBusyNow(&s6DmrBusy, now) || s6DmrBusyNow(&s6DmrBusyOther, now));
+}
+#endif
+
 // AES RX: the key to try first when a call is joined by late entry (no PI header seen, and the
 // in-voice late-entry MI carries no key id): the key this channel would transmit with. Without
 // it the bootstrap fell back to the lowest loaded key slot, so a channel on any other key stayed
@@ -2781,6 +3173,63 @@ uint8_t dmrAesRxKeyHint(void)
 uint8_t dmrAesRxAllowed(void)
 {
 	return ((hrc6000ResolveAesRxKeyId() != 0) ? 1 : 0); // S6 1.3.22: the tuned channel's
+}
+
+// S6 1.5.1: the receiving channel names a key (held during the scan): only decrypted DMR frames
+// are heard. RAM only.
+uint8_t dmrRxChannelKeyed(void)
+{
+	int8_t held = rxHeldKeyed;
+
+	return (((held >= 0) ? (held != 0) : hrc6000CurrentChannelNamesKey()) ? 1 : 0);
+}
+
+// S6 1.5.1: the channel changes and the mode stays:
+// the receive state starts new. The same channel
+// loaded again (a PTT press ends Monitor, or comes while the scan rests on it) is as busy as it was.
+void HRC6000CallForget(void)
+{
+	static uint32_t freq = 0;
+	static uint8_t color = 0, slot = 0;
+	uint8_t slotNow = ((codeplugChannelGetFlag(currentChannelData, CHANNEL_FLAG_TIMESLOT_TWO) != 0) ? 1 : 0);
+	bool same = s6DmrBusySamePlace(freq, currentChannelData->rxFreq, color, currentChannelData->txColor, slot, slotNow);
+
+	freq = currentChannelData->rxFreq;
+	color = currentChannelData->txColor;
+	slot = slotNow;
+	taskENTER_CRITICAL();
+	dmrAesRxEnd();
+	if (same == false)
+	{
+		s6DmrBusyClear(&s6DmrBusy);
+#if defined(S6_SPDR_SENDER)
+		s6DmrBusyClear(&s6DmrBusyOther);
+#endif
+	}
+	taskEXIT_CRITICAL();
+}
+
+// S6 1.5.1: the DMR or SPDR call being received is heard. A muted call is no call for the talker
+// beeps, the private call box and the scan; the screen still shows it.
+bool HRC6000CallIsHeard(void)
+{
+	if (hrc6000RxChannelIsSpdr())
+	{
+#if defined(S6_SPDR_SENDER)
+		return s6SpdrRxPlaying();
+#else
+		return false;
+#endif
+	}
+	return (dmrAesRxHeard() != 0);
+}
+
+// S6 1.5.2: the scan waits for a call to open: it is known that this one will not (a call in clear on a channel with a
+// key, or another key). Never on an SPDR channel: these tests know nothing of its calls. Right after the start of a call
+// it can be the previous call's LC (see dmrAesRxPI): the scan asks for it to hold for a superframe.
+bool HRC6000CallCannotPlay(void)
+{
+	return ((hrc6000RxChannelIsSpdr() == false) && (dmrAesRxKnownMuted() != 0));
 }
 
 // S6 1.3.44: the receiving channel's key for MOTOTRBO Basic / Vertex Enhanced Privacy; never on an SPDR channel (SPDR
@@ -2821,6 +3270,16 @@ bool hrc6000KeyedTxRefusedTake(void)
 	bool refused = keyedTxRefused;
 
 	keyedTxRefused = false;
+	return refused;
+}
+
+// S6 1.5.2: the refused key-up was an SPDR call that had sent voice and was to start again. Also taken, and so
+// cleared, when a new transmission starts
+bool hrc6000SpdrRestartRefusedTake(void)
+{
+	bool refused = spdrRestartRefused;
+
+	spdrRestartRefused = false;
 	return refused;
 }
 
@@ -2867,7 +3326,7 @@ uint8_t dmrAesUiState(void)
 		if ((slotState == DMR_STATE_TX_START_2) || (slotState == DMR_STATE_TX_START_3) || (slotState == DMR_STATE_TX_START_4) ||
 				(slotState == DMR_STATE_TX_START_5) || (slotState == DMR_STATE_TX_START_6) || (slotState == DMR_STATE_TX_START_7) ||
 				(slotState == DMR_STATE_TX_PRE_1) || (slotState == DMR_STATE_TX_PRE_2) ||
-				(slotState == DMR_STATE_TX_1) || (slotState == DMR_STATE_TX_2))
+				(slotState == DMR_STATE_TX_1) || (slotState == DMR_STATE_TX_2) || (slotState == DMR_STATE_TX_BOTH))
 		{
 			return 0;
 		}
@@ -3073,7 +3532,7 @@ static void hrc6000EncodeNextBlock(void)
 static bool hrc6000AesTxTailActive(void)
 {
 	return ((hrc6000PiCall() || dmrPrivTxActive()) && (settingsUsbMode != USB_MODE_HOTSPOT) && // S6 1.3.44: Basic / Enhanced too
-			((slotState == DMR_STATE_TX_1) || (slotState == DMR_STATE_TX_2)));
+			((slotState == DMR_STATE_TX_1) || (slotState == DMR_STATE_TX_2) || (slotState == DMR_STATE_TX_BOTH)));
 }
 
 static void hrc6000Tick(void)

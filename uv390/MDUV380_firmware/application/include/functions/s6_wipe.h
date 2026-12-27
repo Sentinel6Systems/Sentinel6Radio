@@ -27,7 +27,7 @@
 #define S6_WIPE_KEEP_SECTOR    0x010000U // calibration working copy: never touched
 #define S6_WIPE_SECTORS        (S6_WIPE_AREA_END / 4096U) // 256
 
-void s6WipeRequest(void);                 // menu: write the mark and restart. Does not return
+void s6WipeRequest(void);                 // menu: write the mark and restart. Returns only when it cannot start ("Wipe Failed")
 void s6WipeBootCheck(void);               // power-on, right after SPI_Flash_init(). Does not return when wiping or locked
 bool s6WipeIsLocked(void);                // true while the NO CODEPLUG lock is active
 bool s6WipeReadIsBlank(uint32_t addr);    // this address reads as 0xFF while locked

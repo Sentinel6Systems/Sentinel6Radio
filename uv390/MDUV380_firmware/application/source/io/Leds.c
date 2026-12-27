@@ -55,6 +55,15 @@ void LEDsInit(void)
 
 void LedWrite(LEDs_t theLED, uint8_t output)
 {
+	if ((theLED == LED_GREEN) && (output != 0))
+	{
+		output = (uiScanGreenLight(true) ? 1 : 0); // S6 1.5.2: off while a scan searches
+	}
+	else if ((theLED == LED_GREEN) && uiScanGreenLight(false))
+	{
+		output = 1; // S6 1.5.2: the scan is stopped on a call: a look at P1 does not make the light blink
+	}
+
 #if ! defined(PLATFORM_GD77S)
 	LEDsState[theLED] = output;
 
@@ -145,7 +154,7 @@ void ledsTick(void)
 			break;
 	}
 
-	uint8_t want = (ledsGreenShouldBeOn() ? 1 : 0);
+	uint8_t want = (uiScanGreenLight(ledsGreenShouldBeOn()) ? 1 : 0);
 
 	if (LedRead(LED_GREEN) != want)
 	{

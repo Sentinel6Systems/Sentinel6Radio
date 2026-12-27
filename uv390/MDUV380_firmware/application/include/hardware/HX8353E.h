@@ -42,7 +42,8 @@ typedef enum
 	FONT_SIZE_1_BOLD,
 	FONT_SIZE_2,
 	FONT_SIZE_3,
-	FONT_SIZE_4
+	FONT_SIZE_4,
+	FONT_SIZE_REDUCED // S6 1.5.2: 12 x 24, between 3 and 4
 } ucFont_t;
 
 typedef enum
@@ -171,6 +172,7 @@ extern uint16_t themeItems[NIGHT + 1][THEME_ITEM_MAX]; // Theme storage
 #define FONT_SIZE_2_HEIGHT                       8
 #define FONT_SIZE_3_HEIGHT                       16
 #define FONT_SIZE_4_HEIGHT                       32
+#define FONT_SIZE_REDUCED_HEIGHT                 24
 #if defined(PLATFORM_VARIANT_DM1701)
 #define DISPLAY_Y_OFFSET						 8
 #define DISPLAY_SIZE_Y                          (128 - DISPLAY_Y_OFFSET)
@@ -205,21 +207,9 @@ void displayClearRows(int16_t startRow, int16_t endRow, bool isInverted);
 void displayRenderWithoutNotification(void);
 void displayRender(void);
 void displayRenderRows(int16_t startRow, int16_t endRow);
-#if defined(ENABLE_FAST_SCAN)
-// Blit a narrow vertical strip instead of full-width rows. See the implementation for
-// why: the VFO sweep changes three columns per sample and pays for 160 of them.
-// startCol/endCol are pixel columns, endCol exclusive; rows are 8-pixel rows as above.
-void displayRenderColumns(int16_t startCol, int16_t endCol, int16_t startRow, int16_t endRow);
-// The staging buffer displayRenderColumns() gathers a strip into: FEATURE_ARENA_STRIP_MAX_COLS
-// columns of DISPLAY_SIZE_Y pixels, supplied by the sweep from the feature arena while it
-// runs, NULL otherwise (strips then fall back to full rows).
-void displaySetStripBuffer(uint16_t *buffer);
-#endif
 void displayPrintCentered(uint16_t y, const char *text, ucFont_t fontSize);
-void displayPrintCenteredDoubleHeight(uint16_t y, const char *text, ucFont_t fontSize, bool doubleHeight);
 void displayPrintAt(uint16_t x, uint16_t y, const  char *text, ucFont_t fontSize);
 int displayPrintCore(int16_t x, int16_t y, const char *szMsg, ucFont_t fontSize, ucTextAlign_t alignment, bool isInverted);
-int displayPrintCoreDoubleHeight(int16_t xPos, int16_t yPos, const char *szMsg, ucFont_t fontSize, ucTextAlign_t alignment, bool isInverted, bool doubleHeight);
 
 int16_t displaySetPixel(int16_t x, int16_t y, bool isInverted);
 

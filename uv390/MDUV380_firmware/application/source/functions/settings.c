@@ -30,6 +30,10 @@
 #include "interfaces/settingsStorage.h"
 #include "functions/settings.h"
 #include "functions/sound.h"
+#include "functions/s6_autosave.h"
+#include "functions/s6_batt_saver.h"
+#include "io/LEDs.h"
+#include "usb/usb_com.h"
 #include "functions/trx.h"
 #include "user_interface/menuSystem.h"
 #include "user_interface/uiLocalisation.h"
@@ -100,8 +104,10 @@ monitorModeSettingsStruct_t monitorModeData = { .isEnabled = false, .qsoInfoUpda
 static void settingsVFOSanityCheck(CodeplugChannel_t *vfo, Channel_t VFONumber);
 #endif
 
-bool settingsSaveSettings(bool includeVFOs)
+static bool settingsWrite(const settingsStruct_t *image, bool includeVFOs)
 {
+	bool vfosWritten = true;
+
 	if (spiFlashInitHasFailed) // Never save the settings if the flash initialization failed
 	{
 		return false;
@@ -109,8 +115,8 @@ bool settingsSaveSettings(bool includeVFOs)
 
 	if (includeVFOs)
 	{
-		codeplugSetVFO_ChannelData(&settingsVFOChannel[CHANNEL_VFO_A], CHANNEL_VFO_A);
-		codeplugSetVFO_ChannelData(&settingsVFOChannel[CHANNEL_VFO_B], CHANNEL_VFO_B);
+		vfosWritten = codeplugSetVFO_ChannelData(&settingsVFOChannel[CHANNEL_VFO_A], CHANNEL_VFO_A);
+		vfosWritten &= codeplugSetVFO_ChannelData(&settingsVFOChannel[CHANNEL_VFO_B], CHANNEL_VFO_B);
 
 		settingsVFODirty = false;
 	}
@@ -119,27 +125,39 @@ bool settingsSaveSettings(bool includeVFOs)
 	nonVolatileSettings.audioPromptMode = AUDIO_PROMPT_MODE_VOICE_LEVEL_3;
 #endif
 
-	bool ret = settingsStorageWrite((uint8_t *)&nonVolatileSettings, sizeof(settingsStruct_t));
+	bool ret = true;
+	settingsStruct_t stored;
+
+	// S6 1.5.1: the flash is not written with what it holds
+	if ((settingsStorageRead((uint8_t *)&stored, sizeof(stored)) == false) || (memcmp(&stored, image, sizeof(stored)) != 0))
+	{
+		ret = settingsStorageWrite((uint8_t *)image, sizeof(settingsStruct_t));
+	}
 
 	if (ret)
 	{
 		settingsDirty = false;
 	}
 
-	return ret;
+	return (ret && vfosWritten);
 }
 
-bool settingsLoadSettings(bool reset)
+bool settingsSaveSettings(bool includeVFOs)
+{
+	return settingsWrite(&nonVolatileSettings, includeVFOs);
+}
+
+bool settingsLoadSettings(void)
 {
 	if (!settingsStorageRead((uint8_t *)&nonVolatileSettings, sizeof(settingsStruct_t)))
 	{
 		nonVolatileSettings.magicNumber = 0U;// flag settings could not be loaded
 	}
 
-	if (reset || (nonVolatileSettings.magicNumber != STORAGE_MAGIC_NUMBER))
+	if (nonVolatileSettings.magicNumber != STORAGE_MAGIC_NUMBER)
 	{
 		settingsRestoreDefaultSettings();
-		settingsLoadSettings(false);
+		settingsLoadSettings();
 		return true;
 	}
 
@@ -200,11 +218,13 @@ bool settingsLoadSettings(bool reset)
 
 	settingsVFODirty = false;
 
-	// S6 1.3.9: settings that left the menu have a fixed value, whatever was saved: Safe Pwr-On
-	// off, satellite screen Manual. Batt Saver has four steps (Off, Low, Med, High = 0, 1, 2, 4).
-	if (settingsIsOptionBitSet(BIT_SAFE_POWER_ON))
+	// S6 1.3.9: settings that left the menu have a fixed value, whatever was saved:
+	// satellite screen Manual. Batt Saver has four steps (Off, Low, Med, High = 0, 1, 2, 4).
+	// S6 1.5.2: only Auto, Buttons and None; anything else is Auto
+	if ((nonVolatileSettings.backlightMode != BACKLIGHT_MODE_BUTTONS) && (nonVolatileSettings.backlightMode != BACKLIGHT_MODE_NONE) &&
+			(nonVolatileSettings.backlightMode != BACKLIGHT_MODE_AUTO))
 	{
-		settingsSetOptionBit(BIT_SAFE_POWER_ON, false);
+		settingsSet(nonVolatileSettings.backlightMode, (uint8_t)BACKLIGHT_MODE_AUTO);
 	}
 	if (settingsIsOptionBitSet(BIT_SATELLITE_MANUAL_AUTO))
 	{
@@ -215,9 +235,14 @@ bool settingsLoadSettings(bool reset)
 	{
 		settingsSet(nonVolatileSettings.dmrDestinationFilter, (uint8_t)DMR_DESTINATION_FILTER_RXG);
 	}
-	if ((nonVolatileSettings.ecoLevel == 3) || (nonVolatileSettings.ecoLevel > 4))
+	if (nonVolatileSettings.ecoLevel != s6SaverStored(nonVolatileSettings.ecoLevel)) // S6 1.5.2: Batt Saver Off / On
 	{
-		settingsSet(nonVolatileSettings.ecoLevel, ((nonVolatileSettings.ecoLevel == 3) ? 2 : 4));
+		settingsSet(nonVolatileSettings.ecoLevel, s6SaverStored(nonVolatileSettings.ecoLevel));
+	}
+
+	if (nonVolatileSettings.currentVFONumber != CHANNEL_VFO_A)
+	{
+		settingsSet(nonVolatileSettings.currentVFONumber, CHANNEL_VFO_A); // S6 1.5.2: there is one VFO, the first of the two records
 	}
 
 	rxPowerSavingSetLevel(nonVolatileSettings.ecoLevel);
@@ -229,9 +254,9 @@ bool settingsLoadSettings(bool reset)
 		settingsSet(nonVolatileSettings.initialMenuNumber, UI_CHANNEL_MODE);
 	}
 
-	if (settingsIsOptionBitSet(BIT_AUTO_NIGHT_OVERRIDE))
+	if (settingsIsOptionBitSet(BIT_DISPLAY_MODE_SET))
 	{
-		uiDataGlobal.daytimeOverridden = (DayTime_t)settingsIsOptionBitSet(BIT_AUTO_NIGHT_DAYTIME);
+		uiDataGlobal.daytimeOverridden = (settingsIsOptionBitSet(BIT_DISPLAY_MODE_NIGHT) ? NIGHT : DAY);
 	}
 
 	// If the menu structure if changed the enum for the screens is changed which can result the initial screen being something other than the CHANNEL or VFO screen
@@ -336,9 +361,6 @@ bool settingsRestoreDefaultSettings(void)
 #if defined(PLATFORM_MD9600)
 	settingsSetOptionBit(BIT_BATTERY_VOLTAGE_IN_HEADER, true);
 #endif
-#if defined(HAS_COLOURS)
-	settingsSetOptionBit(BIT_UI_USES_DOUBLE_HEIGHT, false); // Enable double height for color devices
-#endif
 	settingsSetOptionBit(BIT_SETTINGS_UPDATED, true);// we need to keep track if the user has been notified about settings update.
 #endif
 
@@ -364,12 +386,7 @@ bool settingsRestoreDefaultSettings(void)
 #endif
 	nonVolatileSettings.squelchDefaults[RADIO_BAND_UHF]		= 10U;// 1 - 21 = 0 - 100% , same as from the CPS variable squelch
 	nonVolatileSettings.dmrPosOff = 0; // S6 1.3.5: "DMR Pos" On (the byte was hotspotType; Hotspot is removed)
-	nonVolatileSettings.privateCalls =
-#if defined(PLATFORM_GD77S)
-			ALLOW_PRIVATE_CALLS_OFF;
-#else
-			ALLOW_PRIVATE_CALLS_ON;
-#endif
+	nonVolatileSettings.privateCalls = ALLOW_PRIVATE_CALLS_OFF; // S6 1.5.2: Off is the standard (spec 3.7)
 
     // Set all these value to zero to force the operator to set their own limits.
 	nonVolatileSettings.vfoScanLow[CHANNEL_VFO_A] = 0U;
@@ -397,7 +414,7 @@ bool settingsRestoreDefaultSettings(void)
 	nonVolatileSettings.dmrRxAGC = 0;// disabled
 	nonVolatileSettings.apo = 0;
 
-	nonVolatileSettings.vfoSweepSettings = ((((sizeof(VFO_SWEEP_SCAN_RANGE_SAMPLE_STEP_TABLE) / sizeof(VFO_SWEEP_SCAN_RANGE_SAMPLE_STEP_TABLE[0])) - 1) << 12) | (VFO_SWEEP_RSSI_NOISE_FLOOR_DEFAULT << 7) | VFO_SWEEP_GAIN_DEFAULT);
+	nonVolatileSettings.vfoSweepSettings = 0x6756U; // the VFO sweep is gone (S6 1.5.2); its place keeps its value
 
 	nonVolatileSettings.keypadTimerLong = 5U;
 	nonVolatileSettings.keypadTimerRepeat = 3U;
@@ -435,12 +452,6 @@ bool settingsRestoreDefaultSettings(void)
 	settingsSaveSettings(false);
 
 	return true;
-}
-
-void settingsEraseCustomContent(void)
-{
-	//Erase OpenGD77 custom content
-	SPI_Flash_eraseSector(FLASH_ADDRESS_OFFSET + 0);// The first sector (4k) contains the OpenGD77 custom codeplug content e.g. Boot melody and boot image.
 }
 
 // --- Helpers ---
@@ -610,19 +621,52 @@ void settingsSetVFODirty(void)
 #endif
 }
 
-void settingsSaveIfNeeded(bool immediately)
+// S6 1.5.1: what is kept, with what is only for now put back: as powerOffFinalStage() does at the switch-off
+static void settingsImage(settingsStruct_t *image)
 {
-#if defined(PLATFORM_RD5R)
-	const int DIRTY_DURATION_MILLISECS = 500;
+	memcpy(image, &nonVolatileSettings, sizeof(*image));
+	channelGroupKept(&image->overrideTG, &image->tsManualOverride); // S6 1.5.2
+}
 
-	if ((settingsDirty || settingsVFODirty) &&
-			(immediately || (((ticksGetMillis() - dirtyTime) > DIRTY_DURATION_MILLISECS) && // DIRTY_DURATION_MILLISECS has passed since last change
-					((uiDataGlobal.Scan.active == false) || // not scanning, or scanning anything but channels
-							(menuSystemGetCurrentMenuNumber() != UI_CHANNEL_MODE)))))
+// S6 1.5.1: never while a value that is only for now cannot be told from the kept one, nor over what the CPS writes
+static bool settingsAutoSaveAllowed(void)
+{
+	int menu = menuSystemGetCurrentMenuNumber();
+
+	return ((menu != UI_CPS) && (menu != UI_POWER_OFF) && (menu != UI_TX_SCREEN) && (menu != UI_SPLASH_SCREEN) &&
+			(monitorModeData.isEnabled == false) && (usbComHoldsSettings() == false) && (spiFlashInitHasFailed == false) &&
+			((menuSystemGetRootMenuNumber() != UI_VFO_MODE) || ((uiDataGlobal.Scan.active == false) && (uiDataGlobal.Scan.toneActive == false))));
+}
+
+// Every pass of the main loop. S6 1.5.1: a change is saved soon after it (functions/s6_autosave.h).
+void settingsSaveIfNeeded(void)
+{
+	static s6AutoSave_t autoSave;
+	uint32_t now = ticksGetMillis();
+	settingsStruct_t image, summed;
+	uint32_t sum = 2166136261U;
+
+	if ((s6AutoSaveLookDue(&autoSave, now) == false) || (settingsAutoSaveAllowed() == false))
 	{
-		settingsSaveSettings(settingsVFODirty);
+		return;
 	}
-#endif
+
+	settingsImage(&image);
+	memcpy(&summed, &image, sizeof(summed));
+	memset(&summed.location, 0, sizeof(summed.location)); // the GPS moves it all the time: saved along with the rest only
+	summed.gpsLogMemOffset = 0U;
+	sum = s6AutoSaveSum(sum, &summed, sizeof(summed));
+	sum = s6AutoSaveSum(sum, settingsVFOChannel, sizeof(settingsVFOChannel));
+	sum = s6AutoSaveSum(sum, lastUsedChannelInZoneData, CODEPLUG_ALL_ZONES_MAX + 1);
+
+	if (s6AutoSaveLook(&autoSave, now, sum, ((trxTransmissionEnabled == false) && (trxIsTransmitting == false) &&
+			(ledsGreenShouldBeOn() == false) && (melody_play == NULL))))
+	{
+		bool ok = settingsWrite(&image, true);
+
+		ok = codeplugSaveLastUsedChannelInZone() && ok;
+		s6AutoSaveDone(&autoSave, ticksGetMillis(), ok);
+	}
 }
 
 int settingsGetScanStepTimeMilliseconds(void)
@@ -722,6 +766,7 @@ static void settingsVFOSanityCheck(CodeplugChannel_t *vfo, Channel_t vfoNumber)
 		vfo->txFreq = vfo->rxFreq = DEFAULT_USER_FREQUENCY_BANDS[RADIO_BAND_VHF].minFreq;
 		vfo->txTone = vfo->rxTone = CODEPLUG_CSS_TONE_NONE;
 		vfo->sql = 10U;
+		vfo->encrypt = 0U; // S6 1.5.1: a new VFO, not a damaged one: a blank record reads as "No Key"
 		vfo->VFOflag5 &= 0x0F; // set freq step to 2.5kHz
 
 		codeplugSetVFO_ChannelData(vfo, vfoNumber);

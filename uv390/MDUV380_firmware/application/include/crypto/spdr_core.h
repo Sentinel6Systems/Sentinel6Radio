@@ -19,6 +19,11 @@
 #include <stddef.h>
 
 #define SPDR_FID              0x53U   // byte 1 of every SPDR LC and PI header, in clear
+// 1.5.2 (spec 5.2): byte 1 of a PI header is a mark: how long after it burst A of superframe 0 comes. The last PI header
+// before the voice is always 0x53; all other bytes are the same. 0x54 is another maker's: not used, ignored.
+#define SPDR_PI_60MS          SPDR_FID
+#define SPDR_PI_180MS         0x55U
+#define SPDR_PI_300MS         0x56U
 #define SPDR_LC_BYTE0         0x00U   // always "group call" on the air; the true type is in the flags
 #define SPDR_LC_BYTE2         0x40U   // the standard "encrypted" service option, nothing else
 
@@ -26,21 +31,18 @@
 #define SPDR_RATE_1600        2U
 #define SPDR_RATE_1200        3U
 
-// 1.3.65: SPDR has one rate, 1200. The sender uses no other, and the receiver refuses a call
-// whose flags name another (like a failed check, R41). The 2400 and 1600 code stays in the source. If 1200 can not be
-// understood in the on-air test, the fallback is SPDR_RATE_1600 on this one line.
-#define SPDR_RATE_ONLY        SPDR_RATE_1200
-
-// S6_SPDR_ALL_RATES: the host tests of the kept 2400 and 1600 code only. Never in a radio build.
+// 1.5.2: three rates. The sender's channel gives the rate (byte 42, functions/
+// s6_spdr_channel.h), the call's flags carry it, and a receiver plays all three without a setting. Any other value in the
+// flags is a refused call (like a failed check, R41). S6_SPDR_NEG_ONE_RATE: 1.3.65's rule, a host-test control only.
 static inline bool spdr_rate_ok(uint8_t rate)
 {
-#if defined(S6_SPDR_ALL_RATES)
+#if defined(S6_SPDR_NEG_ONE_RATE)
 #if defined(__arm__)
-#error S6_SPDR_ALL_RATES is for the host tests only
+#error S6_SPDR_NEG_ONE_RATE is for the host tests only
 #endif
-	return ((rate >= SPDR_RATE_2400) && (rate <= SPDR_RATE_1200));
+	return (rate == SPDR_RATE_1200);
 #else
-	return (rate == SPDR_RATE_ONLY);
+	return ((rate >= SPDR_RATE_2400) && (rate <= SPDR_RATE_1200));
 #endif
 }
 
@@ -77,13 +79,16 @@ bool spdr_lc_reserved(const uint8_t lc9[9]);
 
 // The flags byte, before the XOR with E6 (7.2): rate bits 0-2, private bit 3, emergency bit 4.
 uint8_t spdr_flags_make(uint8_t rate, bool privateCall, bool emergency);
-// False for a rate that is not SPDR_RATE_ONLY (1.3.65) or a spare bit set (the receiver refuses the call).
+// False for an unknown rate (0, 4-7) or a spare bit set (the receiver refuses the call).
 bool spdr_flags_read(uint8_t flags, uint8_t *rate, bool *privateCall, bool *emergency);
 
 // The SPDR PI header, 10 bytes: (flags XOR E6) | 53 | V0.
 void spdr_pi_build(const uint8_t e[16], const uint8_t v0[8], uint8_t flags, uint8_t pi10[10]);
 // V0 from a PI header; false if byte 1 is not the SPDR FID.
 bool spdr_pi_v0(const uint8_t pi10[10], uint8_t v0[8]);
+// 1.5.2: a received PI header with any of the three marks, set back to 0x53 (the three count as one). Returns the ms from
+// it to burst A of superframe 0; 0: byte 1 is not a mark, out10 is not written.
+uint32_t spdr_pi_unmark(const uint8_t in10[10], uint8_t out10[10]);
 // The flags from a PI header, once E is known.
 uint8_t spdr_pi_flags(const uint8_t e[16], const uint8_t pi10[10]);
 
@@ -107,7 +112,7 @@ void spdr_le_words(const uint8_t v0[8], uint8_t flagsEnc, uint16_t l, uint16_t w
 typedef enum
 {
 	SPDR_LE_FLAGS_PLAY = 0,     // *rate, *privateCall, *emergency set
-	SPDR_LE_FLAGS_REFUSED,      // a rate other than 1200 (1.3.65), or bits 5-7 set: the call is refused
+	SPDR_LE_FLAGS_REFUSED,      // rate 0 or 4-7, or bits 5-7 set: the call is refused
 	SPDR_LE_FLAGS_DISAGREES     // not PI header byte 0: like a piece that disagrees with V0 (collect again)
 } spdrLeFlags_t;
 spdrLeFlags_t spdr_le_flags(const uint8_t e[16], uint8_t flagsEnc, const uint8_t *pi10,

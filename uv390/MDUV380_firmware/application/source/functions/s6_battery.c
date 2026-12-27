@@ -1,6 +1,7 @@
 /*
  * S6 1.3.43: the smooth battery percent (see functions/s6_battery.h).
  */
+#include <string.h>
 #include "functions/s6_battery.h"
 
 float s6BatteryDeciVolts(uint16_t raw, float coeff, uint8_t calibration)
@@ -52,10 +53,7 @@ float s6BatteryExactPercent(float deciVolts)
 
 void s6BatShownInit(s6BatShown_t *s)
 {
-	s->ready = false;
-	s->txSeen = false;
-	s->txEndAt = 0;
-	s->shown = 0;
+	memset(s, 0, sizeof(*s));
 }
 
 static int roundPercent(float p)
@@ -74,13 +72,7 @@ int s6BatShownTick(s6BatShown_t *s, uint32_t nowMs, float exactPercent, bool tra
 	}
 
 #if !defined(S6_BATTERY_NEG_NO_FREEZE)
-	if (transmitting)
-	{
-		s->txSeen = true;
-		s->txEndAt = nowMs;
-		return s->shown;
-	}
-	if (s->txSeen && ((uint32_t)(nowMs - s->txEndAt) < S6_BAT_TX_SETTLE_MS))
+	if (s6BatRested(&s->rest, nowMs, transmitting) == false)
 	{
 		return s->shown;
 	}
@@ -105,20 +97,19 @@ int s6BatShownTick(s6BatShown_t *s, uint32_t nowMs, float exactPercent, bool tra
 
 float s6BatAvgStep(s6BatAvgHold_t *h, uint32_t nowMs, float average, float reading, bool transmitting, bool stabilising, float window)
 {
-	if (transmitting)
-	{
-		h->txSeen = true;
-		h->txEndAt = nowMs;
-	}
+	bool rested = s6BatRested(&h->rest, nowMs, transmitting);
+
 	if (stabilising)
 	{
 		return reading;
 	}
 #if !defined(S6_BATTERY_NEG_AVG_TX)
-	if (transmitting || (h->txSeen && ((uint32_t)(nowMs - h->txEndAt) < S6_BAT_TX_SETTLE_MS)))
+	if (rested == false)
 	{
 		return average; // 1.3.64: no reading from a transmission or its 30 s after
 	}
+#else
+	(void)rested;
 #endif
 	return ((average * (window - 1.0f)) + reading) / window;
 }

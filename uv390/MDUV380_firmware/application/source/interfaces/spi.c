@@ -217,6 +217,43 @@ int SPI0ReadPageRegByteArray(uint8_t page, uint8_t reg, volatile uint8_t *values
 	return 0;
 }
 
+// S6 1.5.2 (SPDR at 3200): as SPI0ReadPageRegByteArray, for the addresses above 0xFF: bit 6 of the command, then two address
+// bytes, as SPI0WritePageRegByteExtended
+int SPI0ReadPageRegByteArrayExtended(uint8_t page, uint16_t reg, volatile uint8_t *values, uint8_t length)
+{
+	uint8_t rxBuf[0x60 + 3];
+	uint8_t txBuf[0x60 + 3];
+	UBaseType_t SavedInterruptStatus;
+
+	if (length > 0x60)
+	{
+		return kStatus_InvalidArgument;
+	}
+
+	if (SPI0inUse)
+	{
+		return -1;
+	}
+	SavedInterruptStatus = taskENTER_CRITICAL_FROM_ISR();
+	SPI0inUse = true;
+
+	memset(txBuf, 0, sizeof(txBuf));
+	txBuf[0] = page | 0xC0;
+	txBuf[1] = reg & 0xFF;
+	txBuf[2] = (reg >> 8) & 0x07;
+
+	SPI0Read(txBuf, rxBuf, length + 3);
+
+	for (int i = 0; i < length; i++)
+	{
+		values[i] = rxBuf[i + 3];
+	}
+
+	SPI0inUse = false;
+	taskEXIT_CRITICAL_FROM_ISR(SavedInterruptStatus);
+	return 0;
+}
+
 void SPI0Write(uint8_t *txBuf, uint8_t length)
 {
 	uint8_t val;

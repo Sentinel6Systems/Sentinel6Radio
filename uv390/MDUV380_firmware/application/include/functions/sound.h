@@ -47,6 +47,7 @@ extern const int16_t MELODY_ACK_BEEP[];
 extern const int16_t MELODY_NACK_BEEP[];
 extern const int16_t MELODY_ERROR_BEEP[];
 extern const int16_t MELODY_TX_TIMEOUT_BEEP[];
+extern const int16_t MELODY_TOT_WARNING[];
 extern const int16_t MELODY_DMR_TX_START_BEEP[];
 extern const int16_t MELODY_DMR_TX_STOP_BEEP[];
 extern const int16_t MELODY_TX_PERMIT[];
@@ -97,6 +98,9 @@ void soundInit(void);
 void soundTerminateSound(void);
 void soundSetMelody(const int16_t *melody);
 void soundSetMelodyAlways(const int16_t *melody); // S6 1.3.32
+void soundPlayPowerOnTone(const int16_t *melody); // S6 1.5.2: always the same loudness
+bool soundPowerOnToneIsOn(void);
+int8_t soundGetVolumeGain(void);
 void soundCreateSong(const uint8_t *melody);
 void soundInitBeepTask(void);
 
@@ -113,6 +117,10 @@ void soundTickMelody(void);
 bool soundRefillData(uint32_t bufNum);
 bool soundReceiveData(void);
 void soundReceiveRefillData(uint32_t bufNum);
+void soundMicHoldStart(bool toneComes, uint32_t toneDelayMs); // S6 1.5.1 (functions/s6_mic_hold.h)
+void soundMicHoldPtt(bool held);
+bool soundMicHoldIsOn(void);
+void soundMicHoldFor(uint32_t ms); // S6 1.5.2: HR-C6000 interrupt: silence for ms from now on
 bool soundMelodyIsPlaying(void);
 void soundResetDMRRxAGCGain(void);
 void soundStartDMA(void);

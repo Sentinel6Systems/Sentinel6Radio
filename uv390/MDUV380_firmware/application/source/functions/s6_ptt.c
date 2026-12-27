@@ -55,6 +55,7 @@ bool s6PttRekeyTxTick(s6PttRekey_t *r, bool pttDown)
 void s6PttRekeyTxEnded(s6PttRekey_t *r)
 {
 	r->pending = r->pressedAgain;
+	r->spent = (r->released == false);
 	r->released = false;
 	r->pressedAgain = false;
 }
@@ -67,6 +68,33 @@ bool s6PttRekeyTake(s6PttRekey_t *r, bool pttDown)
 	return take;
 }
 
+void s6PttSpend(s6PttRekey_t *r)
+{
+	r->spent = true;
+}
+
+bool s6PttSpentTick(s6PttRekey_t *r, bool pttDown)
+{
+	if (pttDown == false)
+	{
+		r->spent = false;
+	}
+	return r->spent;
+}
+
+void s6PttKeyUpAsk(s6PttRekey_t *r)
+{
+	r->asked = true;
+}
+
+bool s6PttKeyUpTake(s6PttRekey_t *r)
+{
+	bool asked = r->asked;
+
+	r->asked = false;
+	return asked;
+}
+
 void s6PttDenyRefused(s6PttDeny_t *d, uint32_t now)
 {
 	if (d->sounding == false)
@@ -77,7 +105,7 @@ void s6PttDenyRefused(s6PttDeny_t *d, uint32_t now)
 	}
 }
 
-s6PttTone_t s6PttDenyTick(s6PttDeny_t *d, uint32_t now, bool pttDown)
+s6PttTone_t s6PttDenyTick(s6PttDeny_t *d, uint32_t now, bool pttDown, bool silent)
 {
 	if (d->sounding == false)
 	{
@@ -92,7 +120,8 @@ s6PttTone_t s6PttDenyTick(s6PttDeny_t *d, uint32_t now, bool pttDown)
 		return (started ? S6_PTT_TONE_STOP : S6_PTT_TONE_NONE); // never started (a voice prompt or a melody first)
 	}
 
-	if ((d->noteAt == 0xFFFFFFFFU) || ((now - d->noteAt) >= S6_PTT_DENY_NOTE_MS))
+	if ((d->noteAt == 0xFFFFFFFFU) || ((now - d->noteAt) >= S6_PTT_DENY_NOTE_MS) ||
+			(silent && ((now - d->noteAt) >= S6_PTT_DENY_AGAIN_MS)))
 	{
 		d->noteAt = now;
 		return S6_PTT_TONE_START;

@@ -3,7 +3,7 @@
  * S6 1.3.23: one priority channel, P1; P2 is gone.
  *
  * The radio stays on the selected channel's screen and looks at the zone's channels in the background:
- * P1, Ch1, P1, Ch2, ... When a channel has a call, scan stops there and the screen shows it. After the call:
+ * P1 first, then the channels in their order; P1 again after 4 of them or 1 s (S6 1.5.2, spec 7). When a channel has a call, scan stops there and the screen shows it. After the call:
  * 3 s on another channel, 5 s on the selected or P1 channel. While stopped on another channel, P1 is looked at
  * every "priority sample time" (per zone, default 2 s); a call there takes over, with the priority tone. PTT always
  * transmits on the selected channel.
@@ -37,8 +37,24 @@
 #define S6_SCAN_SAMPLE_UNIT_MS        250U
 #define S6_SCAN_SAMPLE_DEFAULT_MS     2000U   // TYT's Priority Sample Time default
 #define S6_SCAN_SAMPLE_MIN_MS         500U
-#define S6_SCAN_CONFIRM_MS            500U    // carrier heard: time for the tone / colour code to open the audio
-#define S6_SCAN_CONFIRM_DMR_MAX_MS    900U    // S6 1.3.23: a DMR carrier (the sync) may hold the confirm this long (late entry)
+#define S6_SCAN_CONFIRM_MS            500U    // FM, carrier heard: time for the tone to open the audio
+// S6 1.5.2 (spec 7): DMR and SPDR, a signal heard: how long the call may take to open the audio
+#define S6_SCAN_SIGNAL_KEEP_MS        150U    // a signal heard this short a time ago is still there (the 30 ms gaps of direct mode)
+#define S6_SCAN_CONFIRM_CC_MS         700U    // from the first signal: for a DMR signal with the channel's Color Code
+#define S6_SCAN_CONFIRM_CALL_MS       1500U   // from the first signal: once that is there, for the call to open (late entry, a key)
+#define S6_SCAN_CONFIRM_SPDR_MS       1900U   // the same on an SPDR channel: its late entry needs three whole superframes (1.4 s), and one may be unreadable
+#define S6_SCAN_CANNOT_PLAY_MS        400U    // "cannot play" counts when it has held for a superframe: the HR-C6000 can hand out the previous call's LC first
+#define S6_SCAN_P1_EVERY_MS           1000U   // while searching: P1 again this long after the last look at it,
+#define S6_SCAN_P1_EVERY_CHANNELS     4       // or after this many other channels, whichever comes first;
+                                              // only the time counts after a signal on P1 that was no call for this radio
+// The look while searching (spec 7): the same on every S6 radio, from the channel change. Scan Dwell
+// Time can only make it longer
+#define S6_SCAN_LOOK_MS               75U     // FM, and DMR and SPDR through a repeater
+#define S6_SCAN_LOOK_DIRECT_MS        100U    // direct DMR and SPDR
+// The look at P1 while stopped on a call is shorter, for the call's sound. Direct DMR and SPDR: 60 ms of good readings (a station sends 30 ms, then is silent for 30 ms),
+// after the time the noise reading needs to be right after a retune (4 to 6 ms)
+#define S6_SCAN_DIRECT_READINGS_MS    60U
+#define S6_SCAN_READING_GOOD_MS       6U
 #define S6_SCAN_HOLD_OTHER_MS         3000U   // after a call on another channel
 #define S6_SCAN_HOLD_PRIORITY_MS      5000U   // after a call or a transmission on the selected or P1 channel
 #define S6_SCAN_USER_PAUSE_MS         2000U   // S6 1.3.19: after the knob or a key, before the scan looks again
@@ -88,6 +104,15 @@ typedef struct
 	s6ScanIcon_t icon;
 } s6ScanOutput_t;
 
+// What the caller hears on the tuned channel
+typedef struct
+{
+	bool carrier;        // RF (after the settling time)
+	bool open;           // the audio is open: a real call
+	bool colorCode;      // a DMR signal with the channel's Color Code is being received
+	bool cannotPlay;     // a DMR call that the radio is known not to play (its key)
+} s6ScanHeard_t;
+
 typedef struct
 {
 	// Filled by the caller before s6ScanStart
@@ -95,7 +120,8 @@ typedef struct
 	int16_t (*memberAt)(int i);              // channel number of member i; 0 for an empty place or a skip flag
 	uint16_t (*lookMs)(int16_t channel);     // look time for that channel (FM or DMR, simplex or repeater)
 	uint16_t (*sampleLookMs)(int16_t channel); // a sample's carrier check while stopped (NULL: lookMs)
-	uint16_t (*confirmMaxMs)(int16_t channel); // S6 1.3.23: longest confirm while the carrier holds (NULL: S6_SCAN_CONFIRM_MS)
+	bool (*isDigital)(int16_t channel);      // S6 1.5.2: a DMR or SPDR channel (NULL: all FM)
+	bool (*isSpdr)(int16_t channel);         // S6 1.5.2: an SPDR channel (NULL: none)
 	bool (*sameFrequency)(int16_t home, int16_t channel); // DMR both, same receive frequency: watched, not sampled (NULL: never)
 	bool (*heardOnFrequency)(int16_t channel); // a call for that channel (its slot, talkgroup, colour code) is being received now
 	bool (*isSkipped)(int16_t channel);      // S6 1.3.30: the channel has Zone Skip now (NULL: never). Skip wins over P1
@@ -113,25 +139,37 @@ typedef struct
 	int16_t watchList[1];                    // P1, watched on the same frequency
 	int watchCount;
 	int sampleIndex;
-	int slot;                                // 0 P1, 1 the next member
+	bool p1Looked;                           // S6 1.5.2: P1 has been looked at in this search
+	uint32_t p1LookedAt;                     // the end of that look (or confirm)
+	int p1Since;                             // other channels looked at since then
+	bool p1Busy;                             // that look found a signal, but no call for this radio
 	int memberPos;
 	uint32_t deadline;                       // end of the look, the confirm wait or the hold
-	uint32_t confirmStart;                   // S6 1.3.23: when the confirm began (the carrier was heard)
+	uint32_t confirmStart;                   // S6 1.3.23: when the wait for the audio began (the first signal)
+	bool confirmDigital;                     // S6 1.5.2: that wait is on a DMR or SPDR channel
+	uint32_t signalAt;                       // the last signal heard in it
+	uint32_t confirmCallMs;                  // the longest wait on it for the call
+	bool colorCodeSeen;                      // the channel's Color Code was received in it
+	bool cannotPlay;                         // known now not to be played,
+	uint32_t cannotPlaySince;                // since then
 	uint32_t sampleDeadline;                 // the next sample (while stopped on a lower channel)
 	uint32_t holdDeadline;                   // the hold's end, kept across samples
 	int16_t nuisance[S6_SCAN_MAX_NUISANCE];
 	int nuisanceCount;
 	int nuisanceNext;
-	bool cooldown;                           // S6 1.3.21: this hold follows a call on P1 (the cooldown bar)
+	bool cooldown;                           // S6 1.3.21: this hold follows a call (the cooldown bar); 1.5.2: on any channel
+	bool cooldownP1;                         // S6 1.5.2: that call was on P1: the screen's light is held too
+	bool callReturning;                      // S6 1.5.2: back on the call after a look at P1, its audio not open yet
 	uint32_t cooldownMs;                     // its length
 } s6Scan_t;
 
 // Starts the scan with 'selected' as the selected channel. False if there is nothing to scan.
 bool s6ScanStart(s6Scan_t *s, uint32_t nowMs, int16_t selected, s6ScanOutput_t *out);
 void s6ScanStop(s6Scan_t *s);
-// Every tick while scanning: carrier = RF heard on the tuned channel (after its settling time),
-// open = the audio is open on it (the tone or the colour code matched: a real call).
-void s6ScanTick(s6Scan_t *s, uint32_t nowMs, bool carrier, bool open, s6ScanOutput_t *out);
+// Every tick while scanning, with what is heard on the tuned channel
+void s6ScanTick(s6Scan_t *s, uint32_t nowMs, const s6ScanHeard_t *heard, s6ScanOutput_t *out);
+// S6 1.5.2: true while the signal is asked for (not only the audio): looking, or waiting for a call to open
+bool s6ScanWantsSignal(const s6Scan_t *s);
 // PTT pressed (down = true) or released
 void s6ScanPtt(s6Scan_t *s, uint32_t nowMs, bool down, s6ScanOutput_t *out);
 // The channel knob chose another channel: it becomes the selected channel; the scan goes on.
@@ -147,15 +185,18 @@ bool s6ScanMayPeek(bool sameBand, bool dmrSimplex);
 // carrier; an FM channel's own level
 uint8_t s6ScanPeekSql(bool digital, uint8_t channelSql);
 
-// S6 1.3.21: the P1 cooldown. After a call on P1 has ended, the part of the hold still to run,
-// in thousandths (1000 = the call just ended); S6 1.3.23: 1000 during a call on P1. -1: no bar (looking, a call on
-// another channel, the hold of another channel, after a transmission, after the knob or a key, the scan off). It runs
-// through the samples taken in it.
+// S6 1.3.21: the cooldown bar. S6 1.5.2 (spec 7): at every stop of the scan. 1000 during the call; after it the part of the
+// hold still to run, in thousandths. -1: no bar (looking, after a transmission, after the knob or a key, the scan off). It
+// runs through the looks at P1 taken in it.
 int16_t s6ScanCooldown(const s6Scan_t *s, uint32_t nowMs);
 
 // S6 1.3.23: while the scan runs, only a call on P1 lights the screen (the receiver is tuned to P1);
-// the scan off: every call, as before. The light then stays on while s6ScanCooldown() >= 0 (the P1 call and its bar).
+// the scan off: every call, as before. The light then stays on through the P1 call and its bar (s6ScanHoldsLight()).
 bool s6ScanCallLightAllowed(const s6Scan_t *s);
+// S6 1.5.2: the light is held by a call on P1 and its bar only, not by the bar of another channel (C7b)
+bool s6ScanHoldsLight(const s6Scan_t *s, uint32_t nowMs);
+// S6 1.5.2 (spec 7): the green light: only while the scan is stopped on a call; receiving: what the receiver says
+bool s6ScanGreenLight(const s6Scan_t *s, bool receiving);
 
 // S6 1.3.19: a call is being received on the channel the scan stopped on (also during a sample taken from it)
 bool s6ScanCallInProgress(const s6Scan_t *s);

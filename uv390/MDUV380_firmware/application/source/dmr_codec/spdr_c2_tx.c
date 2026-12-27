@@ -1,7 +1,7 @@
 /*
  * Sentinel6 SPDR stage 3, point 5: Codec 2 1.2.0 (LGPL-2.1, unchanged, source/codec2) as the SPDR sender's encoder.
  * One encoder at a time, its allocations in a fixed area in CCM RAM that is emptied when it closes (the same scheme
- * as the timing image: peak 11,768 bytes for any one of the three modes). Runs in
+ * as the timing image: peak 11,768 bytes for any one of the modes). Runs in
  * hrc6000Task only (its stack is sized for Codec 2: HR-C6000.c). See include/functions/s6_spdr_tx.h.
  */
 #include "functions/s6_spdr_tx.h"
@@ -13,6 +13,8 @@
 #include "functions/s6_spdr_rx.h"
 
 #define SPDR_C2_ARENA_BYTES  (12U * 1024U)
+#define SPDR_C2_PF_BETA      0.2f // LPCPF_BETA and LPCPF_GAMMA of codec2/quantise.h, Codec 2's standard (host-tested)
+#define SPDR_C2_PF_GAMMA     0.5f
 
 static uint8_t c2Arena[SPDR_C2_ARENA_BYTES] __attribute__((section(".ccmram"), aligned(8)));
 // SPDR stage 4: the receiver's decoder uses the same area; whichever side opened it last owns it (never both at once)
@@ -71,12 +73,12 @@ static void c2Close(void)
 
 static bool c2Open(uint8_t spdrRate, uint8_t owner)
 {
-	int mode = ((spdrRate == SPDR_RATE_1600) ? CODEC2_MODE_1600 : ((spdrRate == SPDR_RATE_1200) ? CODEC2_MODE_1200 : CODEC2_MODE_2400));
+	int mode = ((spdrRate == SPDR_RATE_3200) ? CODEC2_MODE_3200 : (spdrRate == SPDR_RATE_1600) ? CODEC2_MODE_1600 : ((spdrRate == SPDR_RATE_1200) ? CODEC2_MODE_1200 : CODEC2_MODE_2400));
 
 	c2Close();
 	c2 = codec2_create(mode);
 	if ((c2 == NULL) || c2ArenaFailed || (codec2_bits_per_frame(c2) > 64) ||
-			(codec2_samples_per_frame(c2) != ((spdrRate == SPDR_RATE_2400) ? 160 : 320)))
+			(codec2_samples_per_frame(c2) != (((spdrRate == SPDR_RATE_2400) || (spdrRate == SPDR_RATE_3200)) ? 160 : 320)))
 	{
 		c2Close();
 		return false;
@@ -119,7 +121,20 @@ void spdrC2TxClose(void)
 
 bool spdrC2RxOpen(uint8_t spdrRate)
 {
-	return c2Open(spdrRate, C2_OWNER_RX);
+	if (c2Open(spdrRate, C2_OWNER_RX) == false)
+	{
+		return false;
+	}
+	// S6 1.5.2: Codec 2's post filter stays on (its standard values), its bass boost is off: by default it lifts everything
+	// under 1 kHz by 3 dB, so the consonants stay clear without it. Only the sound of this radio changes, nothing on the air.
+#if defined(S6_C2_NEG_BASS)
+#if defined(__arm__)
+#error S6_C2_NEG_BASS is for the host test only
+#endif
+#else
+	codec2_set_lpc_post_filter(c2, 1, 0, SPDR_C2_PF_BETA, SPDR_C2_PF_GAMMA);
+#endif
+	return true;
 }
 
 int spdrC2RxSamples(void)

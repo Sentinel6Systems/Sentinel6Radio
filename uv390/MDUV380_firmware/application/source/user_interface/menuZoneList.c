@@ -136,17 +136,22 @@ static void handleEvent(uiEvent_t *ev)
 		saveQuickkeyMenuLongValue(ev->keys.key, menuSystemGetCurrentMenuNumber(), menuDataGlobal.currentItemIndex + 1);
 		return;
 	}
+	else
+	{
+		menuKeyDoesNothing(ev); // S6 1.5.2
+	}
 }
 
 
 static void setZoneToUserSelection(void)
 {
-	settingsSet(nonVolatileSettings.overrideTG, 0); // remove any TG override
+	if (menuSystemGetRootMenuNumber() == UI_CHANNEL_MODE)
+	{
+		channelGroupLoad(0); // S6 1.5.2: an accepted private call ends; from the VFO its own group is put aside at the switch
+	}
 	settingsSet(nonVolatileSettings.currentZone, (int16_t) menuDataGlobal.currentItemIndex);
-	settingsSet(nonVolatileSettings.currentIndexInTRxGroupList[SETTINGS_CHANNEL_MODE], 0);// Since we are switching zones the TRx Group index should be reset
 	channelScreenChannelData.rxFreq = 0x00; // Flag to the Channel screen that the channel data is now invalid and needs to be reloaded
 
-	settingsSaveIfNeeded(true);
 	menuSystemPopAllAndDisplaySpecificRootMenu(UI_CHANNEL_MODE, true);
 	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN; // Force screen redraw
 }

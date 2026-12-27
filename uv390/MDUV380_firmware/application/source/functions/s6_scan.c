@@ -58,12 +58,19 @@ static int16_t resolve(uint16_t raw, int16_t selected)
 
 static void resolvePriorities(s6Scan_t *s)
 {
+	int16_t was = s->p1;
+
 	s->p1 = resolve(s->config.p1, s->selected);
 
 	// S6 1.3.30: Skip wins. A skipped channel is not watched as P1, also when P1 is "Selected"
 	if ((s->p1 > 0) && (s->isSkipped != NULL) && s->isSkipped(s->p1))
 	{
 		s->p1 = 0;
+	}
+
+	if (s->p1 != was)
+	{
+		s->p1Looked = false; // another P1: it is looked at next
 	}
 }
 
@@ -129,6 +136,60 @@ static void setOutput(const s6Scan_t *s, s6ScanOutput_t *out, int16_t tune)
 
 static void stopOn(s6Scan_t *s, uint32_t now, int16_t ch, s6ScanOutput_t *out, int16_t tune);
 
+// A signal was heard, or the receiver is back on a call: the wait for the audio begins
+static void waitStart(s6Scan_t *s, uint32_t now, int16_t ch)
+{
+	s->confirmStart = now;
+	s->confirmDigital = ((s->isDigital != NULL) && s->isDigital(ch));
+	s->confirmCallMs = (((s->isSpdr != NULL) && s->isSpdr(ch)) ? S6_SCAN_CONFIRM_SPDR_MS : S6_SCAN_CONFIRM_CALL_MS);
+	s->signalAt = now;
+	s->colorCodeSeen = false;
+	s->cannotPlay = false;
+}
+
+// S6 1.5.2 (spec 7): the wait for the audio is over without a call.
+// FM: 500 ms for the tone. DMR and SPDR: the signal is gone (a gap of direct mode is not), or no Color Code of the
+// channel after 700 ms, or no call after 1.5 s, SPDR 1.9 s (a call joined in the middle, with a key), or it is known that it is not played.
+static bool waitOver(s6Scan_t *s, uint32_t now, const s6ScanHeard_t *heard)
+{
+	uint32_t elapsed = (now - s->confirmStart);
+
+	if (s->confirmDigital == false)
+	{
+		return (elapsed >= S6_SCAN_CONFIRM_MS);
+	}
+
+	if (heard->carrier || heard->colorCode)
+	{
+		s->signalAt = now;
+	}
+	s->colorCodeSeen = (s->colorCodeSeen || heard->colorCode);
+
+	if (heard->cannotPlay && (s->cannotPlay == false))
+	{
+		s->cannotPlaySince = now;
+	}
+	s->cannotPlay = heard->cannotPlay;
+
+	return (((uint32_t)(now - s->signalAt) > S6_SCAN_SIGNAL_KEEP_MS) ||
+			(elapsed >= (s->colorCodeSeen ? s->confirmCallMs : S6_SCAN_CONFIRM_CC_MS)) ||
+			(s->cannotPlay && ((uint32_t)(now - s->cannotPlaySince) >= S6_SCAN_CANNOT_PLAY_MS)));
+}
+
+bool s6ScanWantsSignal(const s6Scan_t *s)
+{
+	return ((s->state == S6_SCAN_STATE_LOOK) || (s->state == S6_SCAN_STATE_SAMPLE_LOOK) ||
+			(s->state == S6_SCAN_STATE_CONFIRM) || (s->state == S6_SCAN_STATE_SAMPLE_CONFIRM) ||
+			((s->state == S6_SCAN_STATE_CALL) && s->callReturning));
+}
+
+// S6 1.5.2: the receiver has just come back to a call: the squelch, the tone or the sync needs a moment to open again
+static void waitForCall(s6Scan_t *s, uint32_t now, int16_t ch)
+{
+	s->callReturning = true;
+	waitStart(s, now, ch);
+}
+
 static int16_t tuneTo(s6Scan_t *s, int16_t ch)
 {
 	if (s->tuned == ch)
@@ -140,28 +201,37 @@ static int16_t tuneTo(s6Scan_t *s, int16_t ch)
 	return ch;
 }
 
-// Starts the look at the next channel in the order P1, member, P1, member, ...
+// Starts the next look. S6 1.5.2 (spec 7): P1 first, then the members in their order; P1 again after 4 other
+// channels, or when 1 s has passed since the end of the last look at it (from the end, so that a P1 with a signal that
+// never opens leaves time for the others). After a look that found such a signal, only the 1 s counts, until P1 is quiet.
 static int16_t lookNext(s6Scan_t *s, uint32_t now)
 {
-	for (int tries = 0; tries < 2; tries++)
+	int16_t ch = 0;
+
+	if (((s->state == S6_SCAN_STATE_LOOK) || (s->state == S6_SCAN_STATE_CONFIRM)) && isP1(s, s->tuned))
 	{
-		int16_t ch = ((s->slot == 0) ? s->p1 : nextMember(s));
-
-		s->slot = ((s->slot + 1) % 2);
-
-		if (ch > 0)
-		{
-			s->state = S6_SCAN_STATE_LOOK;
-			s->home = 0;
-			s->deadline = now + s->lookMs(ch);
-			return tuneTo(s, ch);
-		}
+		s->p1Looked = true;
+		s->p1LookedAt = now;
+		s->p1Since = 0;
+		s->p1Busy = (s->state == S6_SCAN_STATE_CONFIRM);
 	}
 
-	// Nothing at all to look at (cannot happen after a successful start): stay on the selected channel
+	if ((s->p1 == 0) || (s->p1Looked && (s->p1Busy || (s->p1Since < S6_SCAN_P1_EVERY_CHANNELS)) &&
+			((uint32_t)(now - s->p1LookedAt) < S6_SCAN_P1_EVERY_MS)))
+	{
+		ch = nextMember(s);
+		s->p1Since++;
+	}
+
+	if (ch == 0)
+	{
+		ch = ((s->p1 > 0) ? s->p1 : s->selected); // P1's turn, or no other channel is left (every one deleted from the scan)
+	}
+
 	s->state = S6_SCAN_STATE_LOOK;
-	s->deadline = now + s->lookMs(s->selected);
-	return tuneTo(s, s->selected);
+	s->home = 0;
+	s->deadline = now + s->lookMs(ch);
+	return tuneTo(s, ch);
 }
 
 static void addHigher(s6Scan_t *s, int16_t ch)
@@ -198,6 +268,7 @@ static bool watchedTakesOver(s6Scan_t *s, uint32_t now, s6ScanOutput_t *out)
 		{
 			s->tuned = ch;
 			stopOn(s, now, ch, out, ch);
+			waitForCall(s, now, ch);
 			return true;
 		}
 	}
@@ -211,6 +282,7 @@ static void stopOn(s6Scan_t *s, uint32_t now, int16_t ch, s6ScanOutput_t *out, i
 
 	s->home = ch;
 	s->state = S6_SCAN_STATE_CALL;
+	s->callReturning = false;
 	buildSampleList(s);
 	if (!samePlace)
 	{
@@ -232,9 +304,10 @@ bool s6ScanStart(s6Scan_t *s, uint32_t nowMs, int16_t selected, s6ScanOutput_t *
 	s->selected = selected;
 	resolvePriorities(s);
 	s->cooldown = false;
+	s->callReturning = false;
 	s->nuisanceCount = 0;
 	s->nuisanceNext = 0;
-	s->slot = 0;
+	s->p1Looked = false;
 	s->memberPos = 0;
 	s->home = 0;
 	s->tuned = selected; // the radio is on the selected channel when the scan starts
@@ -288,26 +361,18 @@ static void sampleStartOrReturn(s6Scan_t *s, uint32_t now, s6ScanOutput_t *out)
 
 	s->state = s->sampleReturnState;
 	s->sampleDeadline = now + s->config.sampleMs;
+	if (s->state == S6_SCAN_STATE_CALL)
+	{
+		waitForCall(s, now, s->home);
+	}
 	setOutput(s, out, tuneTo(s, s->home));
 }
 
-// S6 1.3.23: the confirm ends 500 ms after the carrier was heard if the carrier is gone; while it holds (DMR: the sync)
-// it may go on to confirmMaxMs, the time a DMR late entry needs to open the audio (the timeslot lock, then a whole
-// embedded LC). FM and a lost carrier end at 500 ms as before.
-static bool confirmOver(const s6Scan_t *s, uint32_t now, bool carrier)
+void s6ScanTick(s6Scan_t *s, uint32_t now, const s6ScanHeard_t *heard, s6ScanOutput_t *out)
 {
-	uint32_t maxMs = ((s->confirmMaxMs != NULL) ? s->confirmMaxMs(s->tuned) : S6_SCAN_CONFIRM_MS);
+	bool carrier = heard->carrier;
+	bool open = heard->open;
 
-	if (timeReached(now, s->deadline) == false)
-	{
-		return false;
-	}
-
-	return ((carrier == false) || ((uint32_t)(now - s->confirmStart) >= maxMs));
-}
-
-void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput_t *out)
-{
 	switch (s->state)
 	{
 		case S6_SCAN_STATE_OFF:
@@ -325,8 +390,7 @@ void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput
 			if (carrier)
 			{
 				s->state = S6_SCAN_STATE_CONFIRM;
-				s->deadline = now + S6_SCAN_CONFIRM_MS;
-				s->confirmStart = now;
+				waitStart(s, now, s->tuned);
 				setOutput(s, out, 0);
 				return;
 			}
@@ -341,7 +405,7 @@ void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput
 				return;
 			}
 
-			setOutput(s, out, (confirmOver(s, now, carrier) ? lookNext(s, now) : 0));
+			setOutput(s, out, (waitOver(s, now, heard) ? lookNext(s, now) : 0));
 			return;
 
 		case S6_SCAN_STATE_CALL:
@@ -349,6 +413,17 @@ void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput
 			if (watchedTakesOver(s, now, out))
 			{
 				return;
+			}
+
+			// S6 1.5.2: back from a look at P1, the call counts as going on until its audio has had the time to open
+			if (s->callReturning)
+			{
+				if ((s->state == S6_SCAN_STATE_CALL) && (open == false) && (waitOver(s, now, heard) == false))
+				{
+					setOutput(s, out, 0);
+					return;
+				}
+				s->callReturning = false;
 			}
 
 			if ((s->sampleCount > 0) && timeReached(now, s->sampleDeadline))
@@ -365,7 +440,8 @@ void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput
 				{
 					s->state = S6_SCAN_STATE_HOLD;
 					s->holdDeadline = now + holdTime(s, s->home);
-					s->cooldown = isP1(s, s->home);
+					s->cooldown = true; // S6 1.5.2: after a call on any channel
+					s->cooldownP1 = isP1(s, s->home);
 					s->cooldownMs = holdTime(s, s->home);
 				}
 
@@ -401,8 +477,7 @@ void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput
 			if (carrier)
 			{
 				s->state = S6_SCAN_STATE_SAMPLE_CONFIRM;
-				s->deadline = now + S6_SCAN_CONFIRM_MS;
-				s->confirmStart = now;
+				waitStart(s, now, s->tuned);
 				setOutput(s, out, 0);
 				return;
 			}
@@ -423,7 +498,7 @@ void s6ScanTick(s6Scan_t *s, uint32_t now, bool carrier, bool open, s6ScanOutput
 				return;
 			}
 
-			if (confirmOver(s, now, carrier))
+			if (waitOver(s, now, heard))
 			{
 				sampleStartOrReturn(s, now, out);
 				return;
@@ -637,8 +712,8 @@ bool s6ScanCallLightAllowed(const s6Scan_t *s)
 
 int16_t s6ScanCooldown(const s6Scan_t *s, uint32_t nowMs)
 {
-	// S6 1.3.23: full during a call on P1, also one a sample found while stopped on another channel
-	if ((s->state == S6_SCAN_STATE_CALL) && isP1(s, s->home))
+	// S6 1.3.23: full during a call. S6 1.5.2 (spec 7): on every channel, also while P1 is looked at
+	if (s6ScanCallInProgress(s))
 	{
 		return 1000;
 	}
@@ -664,4 +739,23 @@ int16_t s6ScanCooldown(const s6Scan_t *s, uint32_t nowMs)
 	}
 
 	return (int16_t)(((uint32_t)left * 1000U) / s->cooldownMs);
+}
+
+bool s6ScanHoldsLight(const s6Scan_t *s, uint32_t nowMs)
+{
+	return ((s6ScanCooldown(s, nowMs) >= 0) && (s6ScanCallInProgress(s) ? isP1(s, s->home) : s->cooldownP1));
+}
+
+bool s6ScanGreenLight(const s6Scan_t *s, bool receiving)
+{
+	switch (s->state)
+	{
+		case S6_SCAN_STATE_OFF:
+		case S6_SCAN_STATE_TX:
+			return receiving;
+		case S6_SCAN_STATE_CALL:
+			return (receiving || s->callReturning);
+		default:
+			return s6ScanCallInProgress(s); // a look at P1 during a call leaves it on; searching and the hold: off
+	}
 }

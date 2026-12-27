@@ -23,15 +23,18 @@ void s6LhRadioDmr(uint32_t id, bool privateCall, const char *contact, bool conta
 // DMR GPS Info LC, or an SPDR position packet that passed its checks: a position with the call of id
 void s6LhRadioPosition(uint32_t id, double latDeg, double lonDeg);
 // SPDR: the caller of the call being played, after its key check
-void s6LhRadioSpdr(uint32_t id, bool privateCall, const char *contactName);
+void s6LhRadioSpdr(uint32_t id, bool privateCall, const char *contact, bool contactIsName, const char *chan);
 // S6 1.3.66, every main loop pass: an SPDR caller the receiver shows (functions/s6_spdr_rx.h) is recorded, with its
 // position when one came. Replaces the 1.3.39 / 1.3.63 rule (M18, option a) that an SPDR caller
 // and its position live on the CALL card only.
 void s6LhRadioSpdrPoll(void);
+// S6 1.5.1, every main loop pass and before the card is drawn: a channel change clears the SPDR caller's card. Only while
+// currentChannelData is the receiver's channel (not while the scan's screen code shows another one).
+void s6SpdrCardFollowsChannel(void);
 
-// The distance text for a caller's position: "12.4 km  47°T NE", or "No Location" (the call brought no position), or
-// "My GPS: No Fix" (this radio has no live fix). Own position = the live GPS fix only.
-void s6LhRadioStrip(bool callerHasPos, double callerLat, double callerLon, char out[S6_GEO_STRIP_SIZE]);
+// The distance text for a caller's position: "12.4 km  47°T NE", or "---  ---" and false if it is not known (the
+// call brought no position, or this radio has no live fix). Own position = the live GPS fix only.
+bool s6LhRadioStrip(bool callerHasPos, double callerLat, double callerLon, char out[S6_GEO_STRIP_SIZE]);
 
 // The CALL card of a DMR call (id): the position that came with this call, from Last Heard. false: none came.
 bool s6LhRadioCallPos(uint32_t id, double *latDeg, double *lonDeg);

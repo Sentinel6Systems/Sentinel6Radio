@@ -282,20 +282,6 @@ typedef uint32_t time_t_custom;     /* date/time in unix secs past 1-Jan-70 */
 
 #define CH_DETAILS_VFO_CHANNEL                -1
 
-#if defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
-#define VFO_SWEEP_NUM_SAMPLES                160
-#else
-#define VFO_SWEEP_NUM_SAMPLES                128
-#endif
-#define VFO_SWEEP_PIXELS_PER_STEP              4
-#define VFO_SWEEP_GAIN_STEP                    5
-#define VFO_SWEEP_GAIN_MIN                     0
-#define VFO_SWEEP_GAIN_MAX                   120
-#define VFO_SWEEP_GAIN_DEFAULT                86
-#define VFO_SWEEP_RSSI_NOISE_FLOOR_MIN         4
-#define VFO_SWEEP_RSSI_NOISE_FLOOR_MAX        24
-#define VFO_SWEEP_RSSI_NOISE_FLOOR_DEFAULT    14
-
 #define SCREEN_LINE_BUFFER_SIZE               17 // 16 characters (for a 8 pixels font width) + NULL
 #define LOCATION_TEXT_BUFFER_SIZE             32
 
@@ -469,7 +455,6 @@ typedef struct
 {
 	uint32_t            userDMRId;
 	uint32_t            receivedPcId;
-	uint32_t            tgBeforePcMode;
 	qsoDisplayState_t 	displayQSOState;
 	qsoDisplayState_t 	displayQSOStatePrev;
 	bool 				isDisplayingQSOData;
@@ -485,7 +470,6 @@ typedef struct
 #endif
 	volatile uint8_t	rxBeepState;
 	bool				talkaround;
-	DayTime_t           daytime;
 	DayTime_t           daytimeOverridden;
 	uint32_t			lastDistanceMillis;
 	uint32_t			lastDistanceDisplayed;
@@ -507,10 +491,6 @@ typedef struct
 		bool				lastIteration;
 		ScanType_t			scanType;
 		int					stepTimeMilliseconds;
-		int					scanSweepCurrentFreq;
-		int					sweepSampleIndex;
-		int					sweepStepSizeIndex;
-		int					sweepSampleIndexIncrement;
 #if defined(PLATFORM_MD9600)
 		uint16_t			clickDiscriminator; // Due to click sound, we need to postpone the Audio Amp status checking.
 #endif
@@ -522,7 +502,6 @@ typedef struct
 		uint8_t 			tmpAnalogFilterLevel;
 		bool				tmpTxRxLockMode;
 		CodeplugCSSTypes_t	tmpToneScanCSS;
-		uint8_t				tmpVFONumber;
 		bool				tmpTalkaround;
 		roaming_t			tmpRoaming;
 		bool				tmpAudioMute;
@@ -596,7 +575,7 @@ extern bool 					PTTToggledDown;
 extern uint32_t					xmitErrorTimer;
 
 #if ! defined(PLATFORM_GD77S)
-#define DAYTIME_CURRENT ((uiDataGlobal.daytimeOverridden != UNDEFINED) ? uiDataGlobal.daytimeOverridden : uiDataGlobal.daytime)
+#define DAYTIME_CURRENT ((uiDataGlobal.daytimeOverridden == NIGHT) ? NIGHT : DAY) // S6 1.5.1: set by hand only (Auto Night is gone); UNDEFINED is Day
 
 extern ticksTimer_t autolockTimer;
 #endif

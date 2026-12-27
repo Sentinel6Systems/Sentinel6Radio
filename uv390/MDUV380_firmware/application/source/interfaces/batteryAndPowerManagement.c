@@ -119,19 +119,58 @@ uint8_t batteryLowBatLevel(void)
 	return s6LowBat.level;
 }
 
+// S6 1.5.1: the switch-off is seen and heard: LOW BATTERY for 2 s, with a tone
+#define LOW_BATTERY_SHOWN_MS 2000U
+static void lowBatteryGoodbye(void)
+{
+	uint32_t start = ticksGetMillis();
+
+	audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
+	showLowBattery();
+	displayEnableBacklight(true, nonVolatileSettings.displayBacklightPercentageOff);
+	soundSetMelodyAlways(MELODY_LOW_BATTERY);
+	while (((ticksGetMillis() - start) < LOW_BATTERY_SHOWN_MS) && powerRotarySwitchIsOn())
+	{
+		soundTickMelody();
+		osDelay(1);
+	}
+	soundSetMelody(NULL);
+	radioAudioAmp(false);
+}
+
+// S6 1.5.1: what is only for now goes back to what is kept: before every save at a switch-off
+static void powerOffRestoreSettings(void)
+{
+	// DMR filter settings if the radio is turned off whilst in monitor mode
+	if (monitorModeData.isEnabled)
+	{
+		nonVolatileSettings.dmrCcTsFilter = monitorModeData.savedDMRCcTsFilter;
+		nonVolatileSettings.dmrDestinationFilter = monitorModeData.savedDMRDestinationFilter;
+	}
+
+	// S6 1.5.2: a private call ends, and so does a group chosen in the VFO
+	uint32_t group = nonVolatileSettings.overrideTG;
+	uint16_t ts = nonVolatileSettings.tsManualOverride;
+
+	channelGroupKept(&group, &ts);
+	settingsSet(nonVolatileSettings.overrideTG, group);
+	settingsSet(nonVolatileSettings.tsManualOverride, ts);
+}
+
 void batteryChecking(uiEvent_t *ev)
 {
 	static ticksTimer_t lowBatteryHeaderRedrawTimer = { 0, 0 };
 	static uint32_t lowBatteryCriticalCount = 0;
 	static s6Cutoff_t s6Cutoff; // S6 1.3.62: the limit in force (6.2 V idle, 5.8 V while transmitting)
 	bool lowBatteryWarning = batteryIsLowVoltageWarning();
-	bool transmitting = (trxTransmissionEnabled || (menuSystemGetCurrentMenuNumber() == UI_TX_SCREEN));
+	bool transmitting = (trxTransmissionEnabled || trxIsTransmitting); // S6 1.5.2: not a refused PTT that is held
 	bool batIsLow = false;
 
 	if (powerRotarySwitchIsOn() && (batteryVoltage < 20))
 	{
 		if (menuSystemGetCurrentMenuNumber() != UI_POWER_OFF)
 		{
+			menuTxScreenEndCall(); // S6 1.5.1: a transmission ends first
 			menuSystemPushNewMenu(UI_POWER_OFF);
 		}
 		return;
@@ -154,7 +193,7 @@ void batteryChecking(uiEvent_t *ev)
 	// S6 1.3.32: the low battery beep-beep at 15 %, 5 % and 2 % of the battery percent (every
 	// 5 min, 2 min, 15 s; functions/s6_lowbat.c). It replaces OpenGD77's three-note tune (every 5 min from 6.8 V), and
 	// the scan is no longer stopped while it plays. It sounds also with the keypad beeps off, on a No Beep channel
-	// and in Silent mode; never while transmitting.
+	// and in Silent mode.
 	{
 		static bool s6LowBatReady = false;
 		uint32_t now = ticksGetMillis();
@@ -166,8 +205,10 @@ void batteryChecking(uiEvent_t *ev)
 		}
 
 		batteryShownPercentTick(now, transmitting); // S6 1.3.43: the shown percent, frozen around a transmission
+		// S6 1.5.2: also while the user talks; not before the talk permit tone, nor once PTT was let go
 		if (s6LowBatTick(&s6LowBat, now, getBatteryPercentage(), transmitting) &&
-				(settingsUsbMode != USB_MODE_HOTSPOT) && (melody_play == NULL))
+				(settingsUsbMode != USB_MODE_HOTSPOT) && (melody_play == NULL) &&
+				((transmitting == false) || (trxTransmissionEnabled && (soundMicHoldIsOn() == false))))
 		{
 			soundSetMelodyAlways(MELODY_LOW_BATTERY);
 			s6LowBatPlayed(&s6LowBat, now);
@@ -195,6 +236,7 @@ void batteryChecking(uiEvent_t *ev)
 		// is considered as flat (stable value), now stop the firmware: make it silent
 		if ((lowBatteryCritical && (lowBatteryCriticalCount > LOW_BATTERY_VOLTAGE_RECOVERY_TIME)) || powerSwitchIsOff)
 		{
+			menuTxScreenEndCall(); // S6 1.5.1: a transmission ends first
 			radioAudioAmp(false);
 			soundSetMelody(NULL);
 		}
@@ -205,8 +247,8 @@ void batteryChecking(uiEvent_t *ev)
 			// Now, the battery is considered as flat (stable value), powering off.
 			if (lowBatteryCriticalCount > LOW_BATTERY_VOLTAGE_RECOVERY_TIME)
 			{
-				showLowBattery();
-				powerOffFinalStage(false, false);
+				lowBatteryGoodbye();
+				powerDown(false); // the radio switches off
 			}
 		}
 #if ! defined(PLATFORM_RD5R)
@@ -275,8 +317,10 @@ void powerDown(bool doNotSavePowerOffState)
 #endif
 	}
 
+	powerOffRestoreSettings(); // S6 1.5.1
 	settingsSaveSettings(true);
 	codeplugSaveLastUsedChannelInZone();
+	s6LhRadioPowerOff(); // Last Heard is saved
 
 #if defined(HAS_GPS)
 #if defined(LOG_GPS_DATA)
@@ -567,10 +611,7 @@ void die(bool usbMonitoring, bool maintainRTC, bool forceSuspend, bool safeBoot)
 					forceSuspend = false;
 				}
 
-				if ((powerSwitchState == 0) && (forceSuspend == false) &&
-						((settingsIsOptionBitSet(BIT_SAFE_POWER_ON) ?
-								(((buttonsRead() & BUTTON_SK1) != 0) && (powerSwitchState != prevPowerSwitchState))
-								: true)))
+				if ((powerSwitchState == 0) && (forceSuspend == false))
 				{
 					// User wants to go in bootloader mode
 					if (buttonsRead() == (BUTTON_SK1 | BUTTON_PTT))
@@ -725,6 +766,8 @@ void powerOffFinalStage(bool maintainRTC, bool forceSuspend)
 {
 	uint32_t m;
 
+	menuTxScreenEndCall(); // S6 1.5.1: a transmission ends first
+
 	// If TXing, get back to RX (this function can be called on low battery event).
 	if (trxTransmissionEnabled)
 	{
@@ -735,19 +778,7 @@ void powerOffFinalStage(bool maintainRTC, bool forceSuspend)
 		LedWrite(LED_RED, 0);//LEDs_PinWrite(GPIO_LEDred, Pin_LEDred, 0);
 	}
 
-	// Restore DMR filter settings if the radio is turned off whilst in monitor mode
-	if (monitorModeData.isEnabled)
-	{
-		nonVolatileSettings.dmrCcTsFilter = monitorModeData.savedDMRCcTsFilter;
-		nonVolatileSettings.dmrDestinationFilter = monitorModeData.savedDMRDestinationFilter;
-	}
-
-	// If user was in a private call when they turned the radio off we need to restore the last Tg prior to stating the Private call.
-	// to the nonVolatile Setting overrideTG, otherwise when the radio is turned on again it be in PC mode to that station.
-	if ((trxTalkGroupOrPcId >> 24) == PC_CALL_FLAG)
-	{
-		settingsSet(nonVolatileSettings.overrideTG, uiDataGlobal.tgBeforePcMode);
-	}
+	powerOffRestoreSettings();
 
 	codeplugSaveLastUsedChannelInZone();
 	s6LhRadioPowerOff(); // S6 1.3.62: Last Heard saved if a save is due

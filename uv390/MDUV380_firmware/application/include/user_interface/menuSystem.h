@@ -196,7 +196,8 @@ typedef struct
 void menuDisplayTitle(const char *title);
 void menuDisplayEntry(int loopOffset, int focusedItem, const char *entryText, int32_t optStart, themeItem_t fgItem, themeItem_t fgOptItem, themeItem_t bgItem);
 void menuDisplayEntryCentered(int loopOffset, int focusedItem, const char *entryText, int32_t optStart, themeItem_t fgItem, themeItem_t fgOptItem, themeItem_t bgItem);
-uint32_t menuWipeColour(void); // S6 1.3.29: Wipe Radio's own colour, day red / night gold (RGB888)
+uint32_t menuWipeColour(void); // S6 1.3.29: Wipe Radio's colour, RED (RGB888)
+void menuDisplayEntryIcon(int loopOffset, int focusedItem, const char *const *icon, const char *entryText); // S6 1.5.2
 void menuDisplayEntryWipe(int loopOffset, int focusedItem, const char *entryText); // S6 1.3.29
 int menuGetMenuOffsetCentered(int maxMenuItems, int loopOffset);
 
@@ -213,48 +214,40 @@ void uiVFOModeUpdateScreen(int txTimeSecs);
 void uiVFOModeLoadChannelData(void);
 
 void uiVFOLoadContact(CodeplugContact_t *contact);
+void uiVFOModeSetupChanged(void);
+void uiVFOModeApplySetup(void);
 bool uiVFOModeIsTXFocused(void);
 void uiVFOModeStopScanning(void);
 bool uiVFOModeIsScanning(void);
 bool uiVFOModeScanIsOn(void);      // S6 1.3.26: the VFO's scan between its limits runs
+void menuMainScanForget(void);     // S6 1.5.2: an accepted private call turned the scan off
+void menuMainScanPoll(void);       // S6 1.5.2: the menu's Scan line acts once the menu is left
 void uiVFOModeScanSet(bool on);    // S6 1.3.26: Scan On / Off on the VFO screen
 void menuMainOpenOnVfoSetup(void); // S6 1.3.26: the next opening of the menu (VFO screen) shows VFO Setup
-bool uiVFOModeHomeScreenAllowed(void); // S6 1.3.17: the VFO is drawn in the main screen's frame
-bool uiVFOModeSweepScanning(bool includePaused);
-#if defined(ENABLE_FAST_SCAN)
-/* Total width of the sweep display in OpenGD77 10 Hz units, and whether it is marching
- * across the band. The header draws both, and it cannot derive the span itself any more:
- * a column is no longer necessarily one measurement. */
-uint32_t uiVFOModeSweepSpan(void);
-bool uiVFOModeSweepIsAutoScrolling(void);
-uint8_t uiVFOModeSweepDwellPasses(void);
-#endif
-#if defined(ENABLE_SPECTRUM) && defined(ENABLE_FAST_SCAN)
-/* DEV only, CPS 0xB1 -- the wide span is behind SK2, which is a button and therefore
- * unreachable from the keypad injector. See the definition. Both flags: the modes it
- * drives only exist under ENABLE_FAST_SCAN. */
-void uiVFOModeSweepSetModes(bool wide, bool autoScroll, uint8_t stepIndex, bool persist,
-		uint8_t dwellPasses);
-bool uiVFOModeSweepIsWide(void);
-#endif
-void uiVFOSweepScanModePause(bool pause, bool forceDigitalOnPause);
 bool uiVFOModeFrequencyScanningIsActiveAndEnabled(uint32_t *lowFreq, uint32_t *highFreq);
 void uiChannelModeStopScanning(void);
 // S6 1.3.18 zone scan (uiChannelMode.c)
 bool uiChannelModeScanIsActive(void);
 bool uiChannelModeScanIsAway(void);
 bool uiChannelModeScanShowsOther(void); // S6 1.3.22
-void uiChannelModeHeaderDraw(bool redrawOnly, bool sweeping, bool forceBatteryDisplay); // S6 1.3.31
+void uiChannelModeHeaderDraw(bool redrawOnly, bool forceBatteryDisplay); // S6 1.3.31
 bool uiChannelModeShownChannelSkipped(void); // S6 1.3.26: SKIP on the card
 int16_t uiChannelModeCardChannel(void); // S6 1.3.27: the codeplug number of the channel on the card, 0 if none
 void uiChannelModeChannelSaved(int16_t index, const CodeplugChannel_t *before, const CodeplugChannel_t *after); // S6 1.3.27: Channel Setup saved it
 bool uiChannelModeScanLightAllowed(void); // S6 1.3.23: a received call may light the screen (scan off, or the call is on P1)
 bool uiChannelModeScanIsPeeking(void);
+bool uiScanGreenLight(bool receiving); // S6 1.5.2
+bool uiChannelModeScanIsSampling(void); // S6 1.5.1
+const CodeplugChannel_t *uiChannelModeShownData(void); // S6 1.5.1
 bool uiChannelModeScanPtt(void);
+bool uiChannelModeNoContact(void); // S6 1.5.2
 void uiChannelModeScanTxStarted(void);
 bool uiChannelModeScanIsOn(void);
 int16_t uiChannelModeScanCooldown(void); // S6 1.3.21: the P1 cooldown, thousandths of the hold left; -1 none
 void uiChannelModeScanTurnOff(void);
+void uiVFOModeCallAccepted(void);     // S6 1.5.2: the VFO's scan ends on the caller's frequency
+void uiChannelModeCallNote(void);     // S6 1.5.2: a private call's box opens: the channel it came in on
+void uiChannelModeCallAccepted(void); // S6 1.5.2: that channel is the selected one, the scan is off
 uint8_t uiChannelModeScanPriorityDot(void);
 bool uiChannelModeIsScanning(void);
 void uiChannelInitializeCurrentZone(void);
@@ -265,6 +258,10 @@ void uiCPSUpdate(uiCPSCommand_t command, int x, int y, ucFont_t fontSize, ucText
 void menuSystemInit(time_t_custom UTCdateTimeInSecs);
 void menuSystemLanguageHasChanged(void);
 void displayLightTrigger(bool fromKeyEvent);
+void displayLightPress(bool isBacklight);
+void displayLightToggle(void);
+bool displayLightIsSwitchedOff(void);
+void displayLightForCall(void); // S6 1.5.2: a received call, in every mode
 void displayLightOverrideTimeout(int timeout);
 int menuSystemGetLastItemIndex(int stackPos);
 void menuSystemCallExitCallback(void);
@@ -296,6 +293,8 @@ void menuPrivateCallClear(void);
 void menuPrivateCallDismiss(void);
 
 bool menuTxScreenDisplaysLastHeard(void);
+void menuTxScreenMicTick(void);
+void menuTxScreenEndCall(void); // S6 1.5.1
 void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason);
 
 void menuSystemMenuIncrement(int32_t *O, int32_t M);
@@ -316,6 +315,7 @@ void uiNotificationBearingShow(uiNotificationBearingInfo_t *bearing, uint32_t ms
 void uiNotificationRefresh(void);
 bool uiNotificationHasTimedOut(void);
 bool uiNotificationIsVisible(void);
+void uiNotificationKeep(uint32_t msTimeout, bool held);
 void uiNotificationHide(bool immediateRender);
 uiNotificationID_t uiNotificationGetId(void);
 
@@ -348,7 +348,6 @@ enum MENU_SCREENS
 #endif
 	MENU_CONTACT_LIST,
 	MENU_CONTACT_QUICKLIST,
-	MENU_CONTACT_LIST_SUBMENU,
 	MENU_AES_KEYS,
 	MENU_LAST_HEARD, // S6 1.3.62: the Last Heard list, its card and Clear List (menuLastHeard.c)
 	// *** Add new menus to be accessed using quickkey (ID: 0..31) above this line ***
@@ -443,7 +442,6 @@ menuStatus_t menuTxScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuCredits(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuLockScreen(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuContactList(uiEvent_t *event, bool isFirstRun);
-menuStatus_t menuContactListSubMenu(uiEvent_t *event, bool isFirstRun);
 menuStatus_t menuPrivateCall(uiEvent_t *event, bool isFirstRun);
 menuStatus_t uiMessageBox(uiEvent_t *event, bool isFirstRun);
 #if defined(HAS_GPS)

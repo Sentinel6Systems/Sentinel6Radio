@@ -35,7 +35,6 @@
 
 typedef enum
 { 	ECOPHASE_POWERSAVE_INACTIVE = 0,
-	ECOPHASE_POWERSAVE_WAIT_START,
 	ECOPHASE_POWERSAVE_ACTIVE___RX_IS_ON,
 	ECOPHASE_POWERSAVE_ACTIVE___RX_IS_OFF
 } ecoPhase_t;
@@ -44,5 +43,4 @@ void rxPowerSavingTick(uiEvent_t *ev, bool hasSignal);
 void rxPowerSavingSetLevel(int newLevel);
 void rxPowerSavingSetState(ecoPhase_t newState);
 bool rxPowerSavingIsRxOn(void);
-int rxPowerSavingGetLevel(void);
 #endif

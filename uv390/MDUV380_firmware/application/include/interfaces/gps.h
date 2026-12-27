@@ -111,6 +111,10 @@ void gpsLoggingClear(void);
 
 #if defined(STM32F405xx)
 #define GPS_BAUDRATES_ARRAY_MAX 7U
+// S6 1.5.2 (spec D2): what the radio tells the CPS about its receiver: from detection since the switch-on, never from the setting
+#define S6_GPS_FEATURE_FOUND     (1U << 6)
+#define S6_GPS_FEATURE_NONE      (1U << 7)
+uint16_t gpsReceiverFeatures(void); // neither bit: not known
 void gpsStartBaudRateAutodetection(void);
 void gpsStopBaudRateAutodetection(void);
 void gpsSetBaudRateByIndex(uint8_t baudRateIndex);

@@ -228,7 +228,7 @@ $(error OPEN_CODEC=1 needs the folder $(OPEN_CODEC_DIR), which is not part of th
 endif
 endif
 # Sentinel6 SPDR: Codec 2 1.2.0 (LGPL-2.1, unchanged files) is compiled only with ENABLE_SPDR=1 (since stage 3
-# the SPDR sender's encoder, dmr_codec/spdr_c2_tx.c; before that the Codec 2 timing test image only), with its own flags: only the 2400, 1600 and 1200 modes, no fused multiply-add and
+# the SPDR sender's encoder, dmr_codec/spdr_c2_tx.c; before that the Codec 2 timing test image only), with its own flags: only the 3200, 2400, 1600 and 1200 modes, no fused multiply-add and
 # single-precision constants (the PC reference codec2_expected_sp.sha256 is built the same way), its allocations into the timing test's fixed area, -O2 (v6's
 # -O3 gave no gain on the radio),
 # and no warnings checked in its files.
@@ -246,7 +246,7 @@ ifneq ($(ENABLE_SPDR),1)
 C_SRCS := $(filter-out $(RADIOFOUNDRY_DIR)/%,$(C_SRCS))
 endif
 CODEC2_FLAGS = -O2 -ffp-contract=off -fsingle-precision-constant -D__EMBEDDED__ -DNDEBUG -DCODEC2_MODE_EN_DEFAULT=0 -DCODEC2_MODE_2400_EN=1 \
-               -DCODEC2_MODE_1600_EN=1 -DCODEC2_MODE_1200_EN=1 -I$(CODEC2_DIR) -DFDV_ARM_MATH $(CMSIS_DSP_INCS)
+               -DCODEC2_MODE_1600_EN=1 -DCODEC2_MODE_1200_EN=1 -DCODEC2_MODE_3200_EN=1 -I$(CODEC2_DIR) -DFDV_ARM_MATH $(CMSIS_DSP_INCS)
 OBJS = $(addprefix $(BUILD)/,$(C_SRCS:.c=.o)) $(addprefix $(BUILD)/,$(ASM_SRCS:.s=.o)) $(addprefix $(BUILD)/,$(ASM_SRCS_S:.S=.o))
 DEPS = $(OBJS:.o=.d)
 

@@ -134,9 +134,11 @@ void dmrIDCacheClear(void);
 uint32_t dmrIDCacheGetCount(void);
 bool dmrIDLookup(uint32_t targetId, dmrIdDataStruct_t *foundRecord);
 bool contactIDLookup(uint32_t id, ContactCalltype_t calltype, char *buffer);
-void uiUtilityRenderHeader(bool isVFOSweepScanning, bool forceBatteryDisplay);
+bool uiUtilitySpdrCallerName(uint32_t id, char name[MAX_DMR_ID_CONTACT_TEXT_LENGTH], bool *isContact); // S6 1.5.2: contacts and DMR ID database, as for DMR
+void uiUtilityPrivateCallerName(uint32_t id, const char *talkerAlias, char *name, size_t nameSize);
+void uiUtilityRenderHeader(bool forceBatteryDisplay);
 void uiUtilityRenderQSODataAndUpdateScreen(void); // a timer callback: the caller's data on the main screen
-void uiUtilityRedrawHeaderOnly(bool isVFOSweepScanning, bool forceBatteryDisplay);
+void uiUtilityRedrawHeaderOnly(bool forceBatteryDisplay);
 LinkItem_t *lastHeardFindInList(uint32_t id);
 void lastHeardInitList(void);
 void lastHeardSetRssi(const LinkItem_t *item, int dBm);
@@ -165,8 +167,14 @@ typedef struct
 } uiUtilityVfoView_t;
 void uiUtilityHomeScreenDrawVFO(int txTimeSecs, bool showCall, const uiUtilityVfoView_t *view); // S6 1.3.17
 void uiUtilityRenderLevelBarRows(void);
-void uiUtilityDrawFMMicLevelBarGraph(void);
+void uiUtilityDrawFMMicLevelBarGraph(bool micOn);
 void uiUtilityDrawDMRMicLevelBarGraph(void);
+void channelGroupLoad(int channel); // S6 1.5.2: whom a programmed channel calls
+void channelGroupLeaveVfo(void);
+void channelGroupEnterVfo(void);
+void channelGroupKept(uint32_t *group, uint16_t *ts);
+uint32_t channelGroupHeard(void);
+bool channelGroupCallIsOn(int channel);
 void setOverrideTGorPC(uint32_t tgOrPc, bool privateCall);
 
 
@@ -192,12 +200,13 @@ bool increasePowerLevel(bool allowFullPower);
 extern const uint32_t VOICE_PROMPTS_FLASH_HEADER_ADDRESS; // S6 1.3.24: now the second part of the DMR ID database
 void uiUtilityBuildTgOrPCDisplayName(char *nameBuf, int bufferLen);
 void acceptPrivateCall(uint32_t id, int timeslot);
+void monitorModeEnd(void); // S6 1.5.1
 bool handleMonitorMode(uiEvent_t *ev);
 
 // TYT project: programmable buttons. A table of 10 bytes in the codeplug, written by the CPS (the Up/Down rows: S6 1.3.19).
 #define TYT_BUTTONS_ADDR 0x7560
-// S6 1.3.20: the Talk Permit Delay (functions/s6_talk_permit.h), in ms
-uint16_t tytTalkPermitDelayMs(void);
+// S6 1.5.1: ms from "transmission up" to the talk permit pips, the same in every mode (functions/s6_talk_permit.h)
+uint16_t tytTalkPermitToneDelayMs(void);
 enum
 {
 	TYT_BTN_SB1_SHORT = 0, // Side Button 1, Short Press
@@ -223,6 +232,7 @@ enum // functions of a press
 	TYT_FN_VOX,
 	TYT_FN_GPS,
 	TYT_FN_VFO_CHANNEL,    // S6 1.3.19: VFO/Channel Mode, from the channel screen to VFO and back (side buttons, * and # Long Press)
+	TYT_FN_BACKLIGHT,      // S6 1.5.2: a dark screen on, a lit one off, in every Backlight Mode
 	TYT_FN_NUM
 };
 enum // functions of the knob with a side button held
@@ -230,15 +240,14 @@ enum // functions of the knob with a side button held
 	TYT_KNOB_UNASSIGNED = 0, // the knob changes the channel
 	TYT_KNOB_ZONE,
 	TYT_KNOB_TX_POWER,
-	TYT_KNOB_TALKGROUP,      // S6 1.3.19: the next or previous talkgroup of the channel's RX group list (DMR)
-	TYT_KNOB_NUM
+	TYT_KNOB_NUM,
+	TYT_KNOB_STORED_TALKGROUP = 3 // gone in 1.5.2: no knob changes a group; a codeplug with it: Unassigned
 };
 enum // functions of the front Up and Down keys, Short Press (S6 1.3.19)
 {
 	TYT_UPDOWN_UNASSIGNED = 0,
 	TYT_UPDOWN_ZONE,         // Zone Up/Down
-	TYT_UPDOWN_TG_SQUELCH,   // Talkgroup / Squelch: the talkgroup on a DMR channel, the squelch on an FM channel
-	TYT_UPDOWN_SHORT_NUM
+	TYT_UPDOWN_SHORT_NUM     // S6 1.5.2: 2 (Talkgroup / Squelch) is gone; a codeplug with it: the standard, Zone Up/Down
 };
 enum // functions of the front Up and Down keys, Long Press (S6 1.3.19)
 {
@@ -253,10 +262,16 @@ uint8_t tytButtonsGet(int slot);
 // the channel screen's)
 bool tytButtonsHandleSideButtons(uiEvent_t *ev, void (*run)(uint8_t function));
 // S6 1.3.26: the functions which work the same on both screens (Talkaround, Keypad Lock, Display Mode, GPS)
+void tytFunctionDoesNothing(void);
 bool tytButtonsRunShared(uint8_t function);
 // S6 1.3.26: a press set to Unassigned: the error beep, and for a key (isKey) no beep when it is released
 void tytButtonsPressDoesNothing(bool isKey);
+bool vfoPrivateCallIsOn(void);
+void vfoPrivateCallEnd(void);
 extern bool keyBeepSilentRelease;
+void keyToneInstead(const int16_t *melody);
+void keyPressDoesNothing(uiEvent_t *ev);
+void menuKeyDoesNothing(uiEvent_t *ev);
 bool tytButtonsUnlockRequested(uint8_t key, uint16_t keyEvent, uint32_t buttons);
 
 // QuickKeys
@@ -307,42 +322,11 @@ void setRtc_custom(time_t_custom tc);
 
 
 #if ! defined(PLATFORM_GD77S)
-#define DAYTIME_THEME_TIMER_INTERVAL  ((60 * 1000) * 5) // 5 minutes
-extern ticksTimer_t daytimeThemeTimer;
-
-
-#define HOURS(h) ((int)(floor(h)))
-#define MINUTES(h) ((int)(60*(h-floor(h))))
-
-/* A macro to compute the number of days elapsed since 2000 Jan 0.0 */
-/* (which is equal to 1999 Dec 31, 0h UT)                           */
-/* Dan R sez: This is some pretty fucking high magic. */
-#define DAYS_SINCE_2000_JAN_0(y,m,d) (367L*(y)-((7*((y)+(((m)+9)/12)))/4)+((275*(m))/9)+(d)-730530L)
-/* Some conversion factors between radians and degrees */
-
-#define RADEG     (180.0 / M_PI)
-#define DEGRAD    (M_PI / 180.0)
-
-/* The trigonometric functions in degrees */
-
-#define SIND(x)  sin((x)*DEGRAD)
-#define COSD(x)  cos((x)*DEGRAD)
-#define TAND(x)  tan((x)*DEGRAD)
-
-#define ATAND(x)    (RADEG*atan(x))
-#define ASIND(x)    (RADEG*asin(x))
-#define ACOSD(x)    (RADEG*acos(x))
-#define ATAN2D(y,x) (RADEG*atan2(y,x))
-
-int sunriset(int year, int month, int day, double lon, double lat, double altit, int upper_limb, double *rise, double *set);
-void daytimeThemeChangeUpdate(bool startup);
-void daytimeThemeApply(DayTime_t daytime);
-void daytimeThemeTick(void);
 void uiChannelModeOrVFOModeThemeDaytimeChange(bool toggle, bool isChannelMode);
 #else
 #define uiChannelModeOrVFOModeThemeDaytimeChange(x, y) do { } while(0)
 #endif
-bool txInhibitCheckAndWarn(void);
+bool txInhibitCheckAndWarn(bool held);
 
 #if defined(STM32F405xx) && ! defined(PLATFORM_MD9600)
 uint32_t cpuGetSignature(void);
