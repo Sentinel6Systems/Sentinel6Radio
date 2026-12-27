@@ -4,6 +4,7 @@
 radio's sector, what a Write sends, a newer model from the Internet or a file, and the Bearing and
 Coordinate Format settings. No radio, no Internet."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import datetime
 import importlib.util
 import io

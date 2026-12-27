@@ -38,31 +38,10 @@ LAST_HEARD = (0x810000, 0x81FFFF)  # the Last Heard ring (firmware 1.3.62): neve
 BUILDS_FILE = Path(__file__).resolve().parent.parent / "data" / "firmware_builds.json"
 
 
-def load_builds(path=BUILDS_FILE, learned=None):
-    """The firmware releases that are recognized: the list that comes with
-    this software, then the releases learned from update packages."""
-    builds = json.loads(Path(path).read_text(encoding="utf-8"))["builds"]
-    from ..core import paths
-    learned = paths.releases_file() if learned is None else Path(learned)
-    try:
-        builds += json.loads(learned.read_text(encoding="utf-8"))["builds"]
-    except (OSError, ValueError, KeyError):
-        pass
-    return builds
-
-
-def learn_build(entry, learned=None):
-    """Add a release from an update package to the learned list (once)."""
-    from ..core import paths
-    learned = paths.releases_file() if learned is None else Path(learned)
-    try:
-        known = json.loads(learned.read_text(encoding="utf-8"))["builds"]
-    except (OSError, ValueError, KeyError):
-        known = []
-    if entry not in known:
-        known.append(entry)
-        paths.make_private_dir(learned.parent)
-        learned.write_text(json.dumps({"builds": known}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def load_builds(path=BUILDS_FILE):
+    """The builds of Sentinel6 firmware. Only a help: firmware from before 1.1.0 does not say its version and its
+    Radio Type (firmware_of)."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))["builds"]
 
 
 def unpack_digits(raw):
@@ -80,39 +59,26 @@ def text_field(raw):
     return raw.split(b"\x00")[0].rstrip(b"\xff").decode("ascii", "replace").strip()
 
 
+KNOWN_MARK = "0x4781"                # each Sentinel6 firmware until now, on each radio
+NO_MARK = "0xFFFFFFFF"               # no settings yet: a DM32 does not make them by itself
+
+
 FEATURE_10W = 0x08                  # firmware 1.1.0 and later: set by a 10 W build
 FEATURE_LOCKED = 0x10               # firmware 1.3.5 and later: the radio was wiped and has no codeplug
 
 
-def match_build(builds, platform_code, revision, built, features=0):
-    """(variant, version, confirmed, note) for what the firmware reported.
-    From firmware 1.1.0 the revision text is "S6-<version>" for the 5 W and
-    the 10 W build, and a bit of the features says which of the 2 it is."""
-    same = [b for b in builds if b["platform_code"] == platform_code and b["revision"] == revision]
-    if not same:
-        return None, None, False, None
-    if revision.startswith("S6-"):
-        # The features bit decides, before the date: the 5 W and the 10 W build of one
-        # release can have the same revision and the same built date (1.3.31).
-        variant = "10w" if features & FEATURE_10W else "5w"
-        mine = [b for b in same if b["variant"] == variant]
-        for b in mine:
-            if b.get("built") and b["built"] == built:
-                return variant, b["version"], True, None
-        pending = [b for b in mine if not b.get("built")]
-        if pending:
-            return variant, pending[0]["version"], False, pending[0].get("note")
-        versions = {b["version"] for b in same}
-        return variant, versions.pop() if len(versions) == 1 else None, False, None
-    for b in same:
-        if b.get("built") and b["built"] == built:
-            return b["variant"], b["version"], True, None
-    variants = {b["variant"] for b in same}
-    variant = variants.pop() if len(variants) == 1 else None
-    pending = [b for b in same if not b.get("built")]
-    if pending:
-        return variant, pending[0]["version"], False, pending[0].get("note")
-    return variant, None, False, None
+def firmware_of(builds, code, revision, features=0, built=""):
+    """(variant, version) of the Sentinel6 firmware of a UV390 that says this, or (None, None): different firmware.
+    From firmware 1.1.0 the revision text is "S6-<version>" and a bit of the features says 10 W; each such firmware
+    is accepted, also one that is newer than this program. `builds` helps with the older ones: other
+    firmware can have their revision text too, so their build date must agree."""
+    if code != radio_types.TYPES["5w"].number:
+        return None, None
+    if model.is_sentinel6(revision):
+        return "10w" if features & FEATURE_10W else "5w", revision[3:]
+    same = {(b["variant"], b["version"]) for b in builds
+            if (b["platform_code"], b["revision"], b["built"]) == (code, revision, built)}
+    return same.pop() if len(same) == 1 else (None, None)
 
 
 def read_security_registers(link):
@@ -263,9 +229,8 @@ def keys_in(image):
     return found
 
 
-def gate_rules(release=None):
-    """What the write gate may and may not do on this radio type. `release`: one more
-    release to recognize, for the check after an update; it is not kept."""
+def gate_rules():
+    """What the write gate may and may not do on this radio type."""
     from ..core.gate import Rules
     return Rules(
         size=FIRST_MB,
@@ -281,7 +246,7 @@ def gate_rules(release=None):
         # Bytes that the radio can set by itself (gate.Rules.radio_owned): kept and not compared
         # only where the new data is empty there, so a Restore still writes and checks them.
         radio_owned=(
-            # VFO A and VFO B: the firmware writes them at a start with
+            # The two VFO records (the radio has one VFO, the second record is not used): the firmware writes them at a start with
             # a VFO out of band (TYT data after an install) and at each power-off. A read of
             # the whole block in a session gives the radio's RAM copy of them, not the flash.
             (0x7590, 0x7600),
@@ -291,9 +256,20 @@ def gate_rules(release=None):
             # install never completed for it.
             (0x2F000, 0x2F004)),
         parts=backup_parts,
-        identify=identify if release is None else lambda link: identify(link, load_builds() + [release]),
+        identify=identify,
         radio_time=radio_time,
+        marks=(KNOWN_MARK, NO_MARK),
     )
+
+
+def layout_mark(link):
+    """The mark of the settings in the radio: the firmware gives a new one to a different memory layout."""
+    return "0x%04X" % struct.unpack("<L", link.read(oglink.AREA_FLASH, ADDR_SETTINGS, 4))[0]
+
+
+def mark_in(image):
+    """The same mark, in the first 1 MB of a radio or a backup."""
+    return "0x%04X" % struct.unpack_from("<L", image, ADDR_SETTINGS)[0]
 
 
 def radio_time(link):
@@ -319,22 +295,13 @@ def identify(link, builds=None):
         _, code, revision, built, _, features = struct.unpack(INFO_FORMAT, info[:INFO_SIZE])
         ident.platform_code = code
         ident.locked = bool(features & FEATURE_LOCKED)
+        ident.gps = model.gps_of(features)
         ident.firmware_revision = text_field(revision)
         ident.firmware_built = text_field(built)
-        variant, version, confirmed, note = match_build(
-            builds, code, ident.firmware_revision, ident.firmware_built, features)
-        ident.variant_firmware = variant
-        ident.firmware_version = version
-        ident.firmware_confirmed = confirmed
-        if variant is None:
-            ident.problems.append("This firmware is not recognized (type number %d, revision %s)."
-                                  % (code, ident.firmware_revision or "none"))
-        elif not confirmed and version:
-            ident.notes.append("The Firmware Version is not confirmed. The date of this firmware is not recognized."
-                               + (" " + note if note else ""))
-        elif not confirmed:
-            ident.notes.append("This firmware (%s) is not a recognized release. It is possibly a development version."
-                               % (ident.firmware_built or "no build date"))
+        ident.variant_firmware, ident.firmware_version = firmware_of(builds, code, ident.firmware_revision, features,
+                                                                     ident.firmware_built)
+        if ident.variant_firmware is None:
+            ident.problems.append(model.NOT_SENTINEL6)
 
     if not ident.locked:                # a wiped radio holds random data there: nothing to read
         head = link.read(oglink.AREA_FLASH, ADDR_RADIO_NAME, 12)
@@ -343,9 +310,8 @@ def identify(link, builds=None):
         if ident.radio_id is None:
             ident.problems.append("The radio has no Radio ID (the radio holds %s)." % head[8:12].hex())
 
-        magic = struct.unpack("<L", link.read(oglink.AREA_FLASH, ADDR_SETTINGS, 4))[0]
-        ident.settings_layout = "0x%04X" % magic
-        if head == b"\xff" * 12 and magic == 0xFFFFFFFF:
+        ident.settings_layout = layout_mark(link)
+        if head == b"\xff" * 12 and ident.settings_layout == NO_MARK:
             # No Radio ID, no Radio Alias and no settings: the radio has no codeplug, also if
             # its firmware does not say so. It gets no backup, and a Write gives it a codeplug.
             ident.locked = True

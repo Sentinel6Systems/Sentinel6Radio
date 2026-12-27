@@ -4,6 +4,7 @@
 avoids, the checks and the question of a Write. Made-up Radio IDs and
 Hardware IDs only. No radio, no USB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import copy
 import json
 import sys
@@ -175,6 +176,16 @@ class WriteWithRadioId(Home):
         lst = cp.listing(bytes(self.radio.flash))
         self.assertEqual((lst.radio_id, lst.radio_name), (4440005, "A5"))
         self.assertEqual(roster.load()[UNIT]["radio_id"], 4440005)
+
+    def test_a_uv390_with_settings_and_no_radio_id_is_refused_as_before(self):
+        """Only a radio on a cable (DM32) gets a Radio ID in this state."""
+        self.radio.flash[cp.ADDR_RADIO_NAME:cp.ADDR_RADIO_NAME + 12] = b"\xff" * 12
+        tpl = dict(copy.deepcopy(self.template), radio={"radio_id": 4440005, "alias": "A5", "write": True})
+        change = actions.radio_id_change(tpl, model.Identity(unit=UNIT, radio_id=None))
+        with self.assertRaises(actions.ActionError) as e:
+            actions.write_connected(True, tpl=tpl, radio_change=change, radios=self.radios, **self.options())
+        self.assertIn("The radio has no Radio ID (the radio holds ffffffff).", str(e.exception))
+        self.assertEqual(self.writes_sent(), [])
 
     def test_the_reserved_radio_ids_are_refused(self):
         from s6cps.devices import tyt_og_template as tp

@@ -3,6 +3,7 @@
 """Offline tests for 1.3.55: Fleet Edit and Delete of a Radio Profile, and the shown texts
 of the Save Radio Profile window. No radio, no USB, no window."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import sys
 import tempfile
 import unittest

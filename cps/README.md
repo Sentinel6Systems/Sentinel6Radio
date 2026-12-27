@@ -5,10 +5,11 @@ that run the Sentinel6 firmware. It reads and writes the codeplug, keeps
 saved codeplugs for a fleet of radios, manages the encryption keys, and updates the
 firmware.
 
-Supported radio: TYT MD-UV390 Plus (5 W and 10 W) with Sentinel6 firmware.
+Supported radios: TYT MD-UV390 Plus (5 W and 10 W) and Baofeng DM-32UV, with
+Sentinel6 firmware.
 
 The Sentinel6 firmware is a separate work with its own licence. Its source is in
-the folder `uv390` of this repository.
+the folders `uv390` and `dm32` of this repository.
 
 ## What it does
 
@@ -17,8 +18,8 @@ the folder `uv390` of this repository.
 - **Saved codeplugs**: one for each fleet, with revisions. The Fleet view
   shows which saved codeplug and which firmware each radio has.
 - **Backup** and **Restore From S6 Backup** of one radio.
-- **Install Sentinel6 Firmware** on a radio with TYT firmware, and **Restore to
-  OEM Firmware**.
+- **Install Sentinel6 Firmware** on a radio with the firmware of its
+  manufacturer, and **Restore to OEM Firmware**.
 - **Radio Screen Preview**: the selected channel as the radio shows it.
 - **Encryption Keys**: Read Keys, Write Keys, and a file of keys that is
   encrypted with a passphrase.
@@ -28,7 +29,7 @@ the folder `uv390` of this repository.
 - **Update Firmware** from an update package (`.s6fw`), with a guided
   procedure, and **Recover** for a radio that does not start.
 
-Every change to a radio goes through one write gate: one radio on USB, the
+Every change to a radio goes through one write gate: one radio, the
 identity and the Radio Type checked, only the blocks that differ written, each
 block read back, and the radio examined again afterwards. The calibration data
 of the radio is never written.
@@ -124,7 +125,7 @@ keep backups private.
     tests/           offline tests against recorded replies
     packaging/       the AppImage and Windows builds
 
-The code is pure Python. USB goes only through pyserial and pyusb, files go
+The code is Python, with one small helper program for the DM32 by RadioFoundry. USB goes only through pyserial and pyusb, files go
 through `pathlib`, and the window imports Qt only through `s6cps/ui/qt.py`.
 
 ## Caution
@@ -141,7 +142,7 @@ owners.
 
 Copyright (C) 2026 Sentinel6 Systems
 
-Sentinel6 CPS has the same licence as the Sentinel6 firmware: the BSD
+Sentinel6 CPS has the same licence as the Sentinel6 firmware for the UV390: the BSD
 3-clause licence with a fourth clause that forbids commercial use. You can use,
 copy and change the software, and give it to others, if you keep the copyright
 notice and the licence, and do not use it for commercial purposes. The full

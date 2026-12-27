@@ -1,5 +1,5 @@
 {
-  "comment": "Firmware builds this program recognises, matched on what the firmware reports about itself. 'built' is the build date and time text (14 digits) and is filled in once it has been read from a radio known to run that release; while it is null the version is shown as not confirmed. The 5 W and 10 W images of 1.0.0 report the same type number (6); they differ only in the revision text, by accident of how they were built. Firmware 1.1 is to report type and version properly.",
+  "comment": "The builds of Sentinel6 firmware. Two uses: the release check looks for a release here, and firmware from before 1.1.0, which does not say its version and its Radio Type, is found here by its revision text. It is no condition for a command of the program.",
   "builds": [
     {
       "platform_code": 6,
@@ -128,6 +128,43 @@
       "version": "1.5.0",
       "built": "20261224064642",
       "note": "Firmware 1.5.0, the first full release. The build time is the one in its update package."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.5.1",
+      "variant": "5w",
+      "version": "1.5.1",
+      "built": "20261226011621",
+      "note": "Firmware 1.5.1. The build time is the one in its update package."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.5.1",
+      "variant": "10w",
+      "version": "1.5.1",
+      "built": "20261226011621",
+      "note": "Firmware 1.5.1. The build time is the one in its update package."
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.5.2",
+      "variant": "5w",
+      "version": "1.5.2",
+      "built": "20261227064351"
+    },
+    {
+      "platform_code": 6,
+      "revision": "S6-1.5.2",
+      "variant": "10w",
+      "version": "1.5.2",
+      "built": "20261227064351"
+    },
+    {
+      "platform_code": 21298,
+      "revision": "S6-1.5.0",
+      "variant": "dm32",
+      "version": "1.5.0",
+      "built": "20261227082709"
     }
   ]
 }

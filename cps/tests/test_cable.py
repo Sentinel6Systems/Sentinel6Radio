@@ -3,6 +3,7 @@
 """The cable link to the DM32 and the DB25, against a simulated radio (cable_sim.py). No serial
 port is opened."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import os
 import sys
 import unittest
@@ -13,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cable_sim import BLOCK, CableRadio                                       # noqa: E402
 from s6cps import detect                                                      # noqa: E402
 from s6cps.core import cablelink, gate, model, oglink, usbscan                # noqa: E402
-from s6cps.devices import cable_radio                                         # noqa: E402
+from s6cps.devices import cable_radio, tyt_og                                         # noqa: E402
 
 NAME_AND_ID = b"TEST\xff\xff\xff\xff" + bytes.fromhex("00001102")
 
@@ -63,9 +64,8 @@ class WhoAreYou(unittest.TestCase):
         self.assertEqual(radio.requests, [])
 
     def test_hardware_id(self):
-        units = {cablelink.unit_of(bytes([n]) * 16) for n in range(256)}
-        self.assertIn(None, units)
-        self.assertEqual(len(units), 255)               # all 00 and all FF: no ID; each other one is different
+        self.assertEqual({cablelink.unit_of(bytes([n]) * 16) for n in range(256)}, {None})  # 16 equal bytes: no ID
+        self.assertEqual(len({cablelink.unit_of(bytes(15) + bytes([n])) for n in range(1, 256)}), 255)
         self.assertEqual(len(cablelink.unit_of(bytes(range(16)))), 12)
 
 
@@ -74,21 +74,15 @@ class Identify(unittest.TestCase):
         for key, number in (("dm32", 0x5332), ("db25", 0x5325)):
             radio = CableRadio(key)
             radio.put(0xE0, NAME_AND_ID)
-            ident = cable_radio.identify(link_to(radio), builds=[])
+            ident = cable_radio.identify(link_to(radio))
             self.assertEqual((ident.variant_firmware, ident.platform_code, ident.radio_id, ident.radio_name),
                              (key, number, 1102, "TEST"))
-            self.assertEqual((ident.firmware_version, ident.firmware_confirmed), ("1.3.70", False))
+            self.assertEqual((ident.firmware_version, ident.settings_layout), ("1.3.70", tyt_og.NO_MARK))
             self.assertEqual(ident.problems, [])
-
-    def test_a_release_on_record(self):
-        radio = CableRadio()
-        radio.put(0xE0, NAME_AND_ID)
-        build = {"platform_code": 0x5332, "revision": "S6-1.3.70", "built": "20270110120000"}
-        self.assertTrue(cable_radio.identify(link_to(radio), builds=[build]).firmware_confirmed)
 
     def test_a_wiped_radio_and_one_with_no_hardware_id(self):
         radio = CableRadio(mode="locked", hardware_id=bytes(16))
-        ident = cable_radio.identify(link_to(radio), builds=[])
+        ident = cable_radio.identify(link_to(radio))
         self.assertTrue(ident.locked)
         self.assertIsNone(ident.unit)
         self.assertEqual(len(radio.requests), 1)        # nothing is read from a wiped radio
@@ -109,12 +103,350 @@ class Identify(unittest.TestCase):
         self.assertTrue(radio.closed)
 
 
+class ComesAndGoes(unittest.TestCase):
+    """A cable stays on USB when its radio is off: the question that finds that."""
+
+    def setUp(self):
+        self.scan = model.ScanResult(devices=[cable("COM5", "1-2")])
+        self.addCleanup(cablelink.let_go)
+
+    def radio(self, **how):
+        radio = CableRadio(**how)
+        radio.put(0xE0, NAME_AND_ID)
+        return radio
+
+    def status(self, radio):
+        return detect.describe(self.scan, open_cable=lambda port: link_to(radio))
+
+    def ask(self, st, radio):
+        radio.requests.clear()
+        cablelink.let_go()
+        return detect.has_changed(st, open_cable=lambda port: link_to(radio))
+
+    def test_the_question(self):
+        on, off = self.status(self.radio()), self.status(self.radio(mode="off"))
+        same = self.radio()
+        self.assertFalse(self.ask(on, same))
+        self.assertEqual(same.requests, [cablelink.QUESTION])           # nothing more is sent
+        self.assertTrue(self.ask(off, self.radio()))                    # turned on
+        gone = self.radio(mode="off")
+        self.assertTrue(self.ask(on, gone))                             # turned off: asked two times
+        self.assertEqual(gone.requests, [cablelink.QUESTION] * 2)
+        gone = self.radio(mode="off")
+        self.assertFalse(self.ask(off, gone))                           # still off
+        self.assertEqual(gone.requests, [cablelink.QUESTION, b"PSEARCH"])       # can have its maker's firmware now
+        self.assertTrue(self.ask(off, self.radio(mode="maker")))
+        self.assertTrue(self.ask(on, self.radio(hardware_id=bytes(range(16, 32)))))     # a different radio
+        self.assertTrue(self.ask(on, self.radio(mode="update")))
+
+    def test_the_cable_stays_open_until_a_command_or_another_program_needs_it(self):
+        on, opened, radio = self.status(self.radio()), [], self.radio()
+
+        def link(port):
+            opened.append(port)
+            return link_to(radio)
+        for _ in range(5):
+            self.assertFalse(detect.has_changed(on, open_cable=link))
+        self.assertEqual((opened, radio.closed), (["COM5"], False))     # opened one time
+        with self.assertRaises(oglink.LinkError):
+            cablelink.open_port("no such port", pause=lambda s: None)   # a command opens the cable: ours is closed first
+        self.assertTrue(radio.closed)
+        radio.closed = False
+        detect.has_changed(on, open_cable=link)
+        with detect.RADIO_LOCK:
+            detect.let_go()                                             # a command has the cable: not touched
+            self.assertFalse(radio.closed)
+        detect.let_go()
+        self.assertTrue(radio.closed)
+        detect.has_changed(on, open_cable=link)
+        radio.pulled = True
+        self.assertFalse(detect.has_changed(on, open_cable=link))       # the cable is out: closed, and USB shows it
+        self.assertTrue(radio.closed)
+
+    def test_no_question_while_something_still_comes_in(self):
+        on, order = self.status(self.radio()), []
+
+        class Talking(CableRadio):
+            """It sends a part that is not an answer, and more after it."""
+            def write(self, data):
+                order.append("question")
+                self.out = bytearray(b"\x00" + b"noise" * 20)
+
+            def read(self, n):
+                got = super().read(n)
+                order.append("quiet" if not got else "data")
+                return got
+        self.assertTrue(self.ask(on, Talking()))
+        second = order.index("question", 1)
+        self.assertEqual(order[second - 1], "quiet")
+
+    def test_a_cable_that_is_in_use(self):
+        on = self.status(self.radio())
+        cablelink.let_go()
+        with detect.RADIO_LOCK:                                         # a command runs
+            self.assertFalse(detect.has_changed(on, open_cable=lambda port: self.fail("opened")))
+
+        def busy(port):
+            raise oglink.LinkError("Unable to open")
+        self.assertFalse(detect.has_changed(on, open_cable=busy))
+        self.assertFalse(detect.RADIO_LOCK.locked())
+
+    def test_who_is_asked(self):
+        for mode, asked in (("ok", True), ("off", True), ("other", True), ("update", True)):
+            radio = self.radio() if mode == "ok" else self.radio(mode=mode)
+            self.assertEqual(detect.can_change(self.status(radio)), asked, mode)
+        maker = detect.Status(device=self.scan.devices[0], headline="Radio with Baofeng firmware", maker_firmware="dm32")
+        self.assertTrue(detect.can_change(maker))
+        for st in (maker, self.status(self.radio(mode="update"))):      # only listened to
+            radio = self.radio(mode="maker")
+            self.assertFalse(self.ask(st, radio))
+            self.assertEqual(radio.requests, [])
+        self.assertFalse(detect.can_change(detect.Status()))
+
+    def test_only_with_the_window_in_front(self):
+        try:
+            from s6cps.ui import app
+        except ImportError:
+            self.skipTest("Qt (PySide6 or PyQt6) is not installed")
+        on, strange = self.status(self.radio()), self.status(self.radio(mode="other"))
+        now, asked = [100.0], []
+        with mock.patch.object(app.time, "monotonic", lambda: now[0]), \
+                mock.patch.object(app.detect, "has_changed", lambda st, canceled: asked.append(now[0]) or False):
+            watcher = app.Watcher()
+            watcher.ask_cable(on)
+            self.assertEqual(asked, [])                                 # behind
+            watcher.set_front(True)
+            for _ in range(8):                                          # a look every 1.5 s
+                watcher.ask_cable(on)
+                now[0] += 1.5
+            self.assertEqual(asked, [100.0, 106.0])
+            watcher.set_front(False)
+            now[0] += 60
+            watcher.ask_cable(on)
+            self.assertEqual(len(asked), 2)
+            watcher.set_front(True)
+            watcher.ask_cable(on)
+            self.assertEqual(len(asked), 3)
+            for _ in range(9):
+                now[0] += 10
+                watcher.ask_cable(strange)
+            self.assertEqual(len(asked), 3 + app.STRANGE_MOST)
+
+
+class TurnedOnLate(unittest.TestCase):
+    """The window with one cable that stays connected, and a radio that is turned off and on."""
+
+    def setUp(self):
+        try:
+            from s6cps.ui import app
+        except ImportError:
+            self.skipTest("Qt (PySide6 or PyQt6) is not installed")
+        self.scan = model.ScanResult(devices=[cable("COM5", "1-2")])
+        self.radio = CableRadio(mode="off")
+        self.radio.put(0xE0, NAME_AND_ID)
+        self.addCleanup(cablelink.let_go)
+        patch = mock.patch.object(app.time, "monotonic", lambda: self.radio.now)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.watcher = app.Watcher()
+        self.watcher.set_front(True)
+        real = detect.has_changed
+        patch = mock.patch.object(detect, "has_changed", lambda st, canceled: real(st, open_cable=self.link))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.look()
+
+    def link(self, port):
+        self.radio.out.clear()                      # what came in while the port was closed is lost
+        return link_to(self.radio)
+
+    def look(self):
+        self.st = detect.describe(self.scan, open_cable=self.link)
+
+    def run_for(self, seconds):
+        """As Watcher.run(): a look every 1.5 s. Returns what was sent."""
+        self.radio.requests.clear()
+        end = self.radio.now + seconds
+        while self.radio.now < end:
+            found = self.watcher.ask_cable(self.st)
+            if found == detect.UPDATE:
+                self.st = detect.in_update_mode(self.st)
+            elif found:
+                self.look()
+            self.radio.sleep(1.5)
+        return list(self.radio.requests)
+
+    def turn(self, mode):
+        """Off, or on with this firmware. The chip greets at each power-on; then the firmware starts."""
+        self.radio.mode, self.radio.programming, self.radio.written = mode, False, False
+        if mode != "off":
+            self.radio.power_cycle()
+
+    def test_with_its_makers_firmware(self):
+        self.assertEqual(self.st.headline, cablelink.NO_ANSWER[0])
+        self.run_for(60)
+        self.assertEqual(self.st.headline, cablelink.NO_ANSWER[0])
+        self.turn("maker")
+        self.run_for(20)
+        self.assertEqual((self.st.headline, self.st.maker_firmware), ("Radio with Baofeng firmware", "dm32"))
+        self.assertEqual(self.run_for(120), [])                         # found: nothing more is sent
+        self.assertEqual(self.st.maker_firmware, "dm32")
+
+    def test_off_and_on_again_with_each_firmware(self):
+        """Each way from one state to the next, with no Refresh and no change on USB."""
+        shown = {"maker": "Radio with Baofeng firmware", "update": cablelink.UPDATE_MODE[0], "normal": "DM32 8W"}
+        with mock.patch.dict(model.RADIO_TYPE, {"dm32": "DM32 8W"}):
+            for first in shown:
+                for then in shown:
+                    self.turn(first)
+                    self.look()
+                    self.run_for(20)
+                    self.assertEqual(self.st.headline, shown[first])
+                    self.turn("off")
+                    self.run_for(20)
+                    self.turn(then)
+                    self.run_for(25)
+                    self.assertEqual(self.st.headline, shown[then], (first, then))
+
+    def test_one_lost_answer_is_not_no_radio(self):
+        """Measured: the first request after the port opens can be lost, and false bytes come after an answer."""
+        for mode, lost, headline in (("maker", 0, "Radio with Baofeng firmware"), ("maker", 1, "Radio with Baofeng firmware"),
+                                     ("maker", 2, "Radio with Baofeng firmware"), ("off", 0, cablelink.NO_ANSWER[0])):
+            self.radio = CableRadio(mode=mode)
+            self.radio.lost = lost
+            self.look()
+            self.assertEqual(self.st.headline, headline, (mode, lost))
+        self.assertLess(self.radio.now, 9)                              # the longest look: no radio
+
+    def test_update_mode_is_found_with_one_question(self):
+        """It answers one time for each power-on, also to the R in the search word."""
+        self.turn("update")
+        self.radio.sleep(5)
+        self.radio.out.clear()
+        self.assertEqual(self.run_for(120), [cablelink.QUESTION])
+        self.assertEqual(self.st.headline, cablelink.UPDATE_MODE[0])
+        for mode in ("off", "update"):              # the radio starts the mode between the question and the word
+            self.radio.mode = mode
+        link = link_to(self.radio)
+        self.radio.loader_used = False
+        with self.assertRaises(cablelink.UpdateMode):
+            link.maker_answers()
+
+    def test_nothing_is_sent_while_the_radio_starts(self):
+        self.run_for(20)
+        real, seen = self.radio.write, []
+
+        def write(data):
+            seen.append(self.radio.now)
+            return real(data)
+        for mode in ("maker", "update", "normal"):
+            self.turn("maker")
+            self.look()
+            self.run_for(20)
+            self.assertEqual(self.st.maker_firmware, "dm32")
+            seen.clear()
+            with mock.patch.object(self.radio, "write", write):
+                self.turn(mode)
+                start = self.radio.now
+                self.run_for(25)
+            self.assertGreaterEqual(seen[0] - start, cablelink.RESTART_SECONDS)
+
+    def test_a_late_answer(self):
+        """Something comes in after the question: the search word is not sent into it."""
+        link, real = link_to(self.radio), self.radio.read
+        self.radio.requests.clear()
+        late = [b"", b"R\x00"]
+        self.radio.read = lambda n: late.pop(0) if late else real(n)
+        with self.assertRaises(cablelink.NoAnswer):
+            link.find()
+        self.assertEqual(self.radio.requests, [cablelink.QUESTION, cablelink.QUESTION, b"PSEARCH"])
+
+    def test_an_answer_that_is_not_complete(self):
+        for answer in (b"-", b"\x06DP570", b"DP570UV", b"\x06\x06"):
+            self.radio.maker_task = lambda req, a=answer: a if req == b"PSEARCH" else b""
+            self.radio.mode = "maker"
+            self.assertIsNone(link_to(self.radio).maker_firmware(), answer)
+
+    def test_no_question_while_a_step_window_is_open(self):
+        """The cable is taken out and put in while the operator starts the update mode."""
+        from s6cps.ui import app
+        watcher, looks, turns = app.Watcher(), [], []
+
+        def describe(scan, **_):
+            looks.append(watcher._steps)
+            return detect.Status(scan=scan)
+
+        def scan():
+            turns.append(1)
+            n = len(turns)
+            watcher.set_steps(2 <= n <= 5)
+            if n == 8:
+                watcher._stop.set()
+            return model.ScanResult(devices=[cable("COM5", "1-2")] if n != 3 else [cable("COM6", "1-3")])
+        with mock.patch.object(app.usbscan, "scan", scan), mock.patch.object(app.detect, "describe", describe), \
+                mock.patch.object(app.detect, "load_roster", lambda: ({}, None)), mock.patch.object(app, "POLL_SECONDS", 0):
+            watcher.check_again()
+            watcher.run()
+        self.assertEqual(looks, [False])
+
+    def test_false_bytes_before_the_answer(self):
+        self.radio = CableRadio(mode="maker")
+        real = self.radio.maker_task
+        self.radio.maker_task = lambda req: b"\x90\xfe" + real(req) if req == b"PSEARCH" else b""
+        self.look()
+        self.assertEqual(self.st.maker_firmware, "dm32")
+
+    def test_a_command_or_the_end_of_the_window_stops_the_search(self):
+        link, sent = link_to(self.radio), self.radio.requests
+        sent.clear()
+        link.canceled = lambda: bool(sent)
+        with self.assertRaises(cablelink.NoAnswer):
+            link.find()
+        self.assertEqual(sent, [cablelink.QUESTION])
+
+    def test_the_status_bar_and_the_badge(self):
+        from s6cps.ui import words
+        for mode, badge, text in (("maker", "BAOFENG FIRMWARE", "Radio with Baofeng firmware"),
+                                  ("update", "FIRMWARE UPDATE MODE", cablelink.UPDATE_MODE[0]),
+                                  ("off", "NOT RECOGNIZED", cablelink.NO_ANSWER[0]),
+                                  ("other", "NOT RECOGNIZED", cablelink.NOT_RECOGNIZED[0])):
+            self.radio = CableRadio(mode=mode)
+            self.look()
+            self.assertEqual(words.cable_badge(self.st), badge)
+            line = words.status_line(self.st, "#fff")
+            self.assertIn(text, line)
+            self.assertNotIn("Programming cable", line)
+        self.radio = CableRadio()
+        self.radio.put(0xE0, NAME_AND_ID)
+        self.look()
+        self.assertEqual(words.cable_badge(self.st), "NORMAL MODE")
+        self.assertIn("Radio ID 1102", words.status_line(self.st, "#fff"))
+
+    def test_a_sentinel6_radio_never_gets_the_search_word(self):
+        self.turn("normal")
+        self.radio.sleep(4)
+        self.look()
+        self.assertEqual(set(self.run_for(120)), {cablelink.QUESTION})
+        self.assertIsNotNone(self.st.identity)
+
+    def test_the_window_is_behind(self):
+        self.watcher.set_front(False)
+        self.assertEqual(self.run_for(60), [])
+
+    def test_the_words_are_too_short_for_the_ptt_line(self):
+        """The data line is also the PTT line. All that one look sends keeps it busy for less than 2 ms, with a
+        pause of a second between the two words; one zero byte is the longest low level."""
+        sent = self.run_for(5)
+        self.assertEqual(sent, [cablelink.QUESTION, b"PSEARCH"])
+        self.assertLess(sum(map(len, sent)) * 10 / 115200, 0.002)
+
+
 class WriteAndRestart(unittest.TestCase):
     def session(self, key="dm32"):
         radio = CableRadio(key)
         link = link_to(radio)
         link.ask()
-        link.show_busy_screen()
+        link.start_session()
         return radio, link
 
     def test_a_block(self):
@@ -183,7 +515,7 @@ class WriteAndRestart(unittest.TestCase):
                 radio.fail_at = (n, how)
                 link = link_to(radio)
                 link.ask()
-                link.show_busy_screen()
+                link.start_session()
                 with self.assertRaises(oglink.LinkError, msg="%s at request %d" % (how, n)):
                     link.write_block(0, new)
                     link.write_block(BLOCK, new)
@@ -236,16 +568,15 @@ class OneRadio(unittest.TestCase):
         self.choice.held = False
         self.assertEqual(self.seen(self.a), [self.a])
 
-    def test_serial_adapters_are_not_looked_at_yet(self):
-        """No radio with a programming cable is offered: a serial adapter changes nothing for a UV390."""
-        self.assertFalse(usbscan.CABLES)
+    def test_serial_adapters_are_looked_at_since_the_dm32_is_offered(self):
+        self.assertTrue(usbscan.CABLES)
         port = mock.Mock(vid=0x1A86, pid=0x7523, device="COM5", location="1-2", serial_number=None)
         with mock.patch("serial.tools.list_ports.comports", return_value=[port]):
             result = model.ScanResult()
-            usbscan._serial_radios(result)
-            self.assertEqual(result.devices, [])
-            with mock.patch.object(usbscan, "CABLES", True):
+            with mock.patch.object(usbscan, "CABLES", False):       # no radio with a programming cable offered
                 usbscan._serial_radios(result)
+            self.assertEqual(result.devices, [])
+            usbscan._serial_radios(result)
         self.assertEqual([(d.kind, d.port) for d in result.devices], [(model.CABLE, "COM5")])
 
 

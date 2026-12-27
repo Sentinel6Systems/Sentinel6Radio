@@ -65,9 +65,19 @@ def status_line(st, colour):
                                                  RADIO_TYPE.get(i.roster_variant, "?")))
         else:
             parts.append("No Radio Profile")
-    parts.append(st.device.text if st.device else st.headline)
+    unknown = st.device and st.device.kind == model.CABLE and not i       # the cable is there; the radio is what counts
+    parts.append(st.device.text if st.device and not unknown else st.headline)
     return '<span style="color:%s">&#9679;</span>&nbsp; %s' % (
         colour, " &nbsp;|&nbsp; ".join(html.escape(p) for p in parts))
+
+
+def cable_badge(st):
+    """The badge of the Radio page for a radio on a cable, as for a UV390."""
+    if st.identity:
+        return "NORMAL MODE"
+    if st.maker_firmware:
+        return "%s FIRMWARE" % radio_types.TYPES[st.maker_firmware].maker[0].upper()
+    return "FIRMWARE UPDATE MODE" if st.headline == cablelink.UPDATE_MODE[0] else "NOT RECOGNIZED"
 
 
 def paragraphs(text):
@@ -83,8 +93,7 @@ def sentences(text):
 def read_headline(manifest):
     """'Codeplug read from radio 1102 (A), 12 December 2026, 14:05:00'."""
     r = manifest["radio"]
-    return "Codeplug read from radio %s%s, %s" % (
-        r.get("radio_id"), " (%s)" % r["label"] if r.get("label") else "", when(manifest))
+    return "Codeplug read from %s, %s" % (profile_name(r.get("radio_id"), r.get("label")), when(manifest))
 
 
 def nothing_to_do(kind, report=None):
@@ -128,6 +137,8 @@ def after_lines(report):
     channel uses and the radio does not have, and the clock."""
     lines = ["Channel %d uses Key %d. The radio has no Key %d." % (number, key, key)
              for number, key in getattr(report, "warnings", None) or []]
+    if getattr(report, "out_of_service", False):
+        lines.append(OUT_OF_SERVICE)
     return lines + ([clock_line(report)] if clock_line(report) else [])
 
 
@@ -148,11 +159,12 @@ def outcome(kind, taken=None, name=None, report=None):
 
 def keys_outcome(result):
     """The line after a Write Keys."""
+    after = " " + OUT_OF_SERVICE if getattr(result, "out_of_service", False) else ""
     if not result.written and not result.removed:
-        return "The radio and the list are identical. No keys were written to the radio."
+        return "The radio and the list are identical. No keys were written to the radio." + after
     parts = ["Key %s %s" % (", ".join(map(str, which)), what)
              for which, what in ((result.written, "written"), (result.removed, "removed")) if which]
-    return "Write Keys successful and verified. %s." % ". ".join(parts)
+    return "Write Keys successful and verified. %s." % ". ".join(parts) + after
 
 
 # Write Keys makes the radio's keys those of the list.
@@ -162,7 +174,8 @@ KEY_DELETE_LINE = "The next Write Keys removes it from the radio."
 def keys_read(table, identity):
     """The line after a Read Keys."""
     n = len(table["keys"])
-    return "Keys read from radio %s: %d key%s." % (identity.radio_id, n, "" if n == 1 else "s")
+    number = identity.radio_id if identity.radio_id is not None else identity.label or "with no Radio ID"
+    return "Keys read from radio %s: %d key%s." % (number, n, "" if n == 1 else "s")
 
 
 DISPLAY_NAME = "Codeplug Display Name"
@@ -177,7 +190,7 @@ def read_record_line(record):
     """After a Read:
     'The radio has Fleet, revision 13, saved 20 December 2026.' Without a save date the
     line ends after the revision. No record: no line."""
-    if not record:
+    if not record or not record[1]:         # revision 0: not a saved revision
         return ""
     name, revision, date = record
     text = "The radio has %s, revision %d" % (name or "No codeplug name", revision)
@@ -243,6 +256,18 @@ UPDATE_MODE = ("Put the radio in Firmware Update mode:",
                 "Press and hold the PTT button and the top side button.",
                 "Turn on the radio. The LED blinks green and red.",
                 "Release the buttons."])
+# A radio on a programming cable (DM32).
+# The program cannot see this mode: the operator clicks Continue.
+CABLE_UPDATE_MODE = ("Put the radio in Firmware Update mode:",
+                     ["Turn off the radio.",
+                      "Press and hold the PTT button and the top side button.",
+                      "Turn on the radio.",
+                      "Release the buttons.",
+                      "Click Continue."])
+CABLE_CONTINUE = "Continue"
+CABLE_STARTS = ("The firmware was written to the radio. The radio starts by itself.\n\n"
+                "The verification starts when the radio answers.")
+CABLE_WAITING = "Waiting for the radio..."
 UPDATE_CAUTION = ("CAUTION: Do not disconnect the programming cable. Do not turn off the radio. "
                   "If the update fails, run the update again with the same update package.")
 NORMAL_MODE = ("Start the radio in normal mode:",
@@ -259,6 +284,8 @@ SCAN_HINTS = {
               "finds a priority call sooner, but makes more gaps in the call that you hear.",
 }
 
+# Before the start of an install or a restore: the operator's own words.
+CABLE_PROMPTED = "During this procedure you will be prompted to turn the radio on and off."
 INSTALL_TITLE = "Install Sentinel6 Firmware"
 INSTALL_COMMAND = "Install Sentinel6 Firmware…"
 INSTALL_TIP = "Makes a backup of the radio, then writes the Sentinel6 firmware to it."
@@ -279,6 +306,11 @@ INSTALL_FINISH_QUESTION = ("Complete the install of radio %s?", "Complete")
 INSTALL_FINISH_LINES = ["The Sentinel6 firmware was written to this radio, but the install did not complete.",
                         "The firmware is not sent again.",
                         "The radio is verified, and its factory data goes into its Pre-S6 Backup."]
+# The transfer to a radio on a programming cable stopped.
+INSTALL_AGAIN_LINES = ["The transfer of the Sentinel6 firmware to this radio stopped before the end.",
+                       "The firmware is sent again. The backup of this radio is already on this computer.",
+                       CABLE_PROMPTED,
+                       "Do not disconnect the programming cable."]
 INSTALL_QUESTION = ("Install Sentinel6 firmware on this radio?", "Install")      # headline, button
 
 
@@ -292,6 +324,35 @@ def install_lines(folder, radio_id=None):
             "It returns the radio to the TYT firmware and the codeplug that it has now.",
             ] + ([INSTALL_RADIO_ID_LINE % radio_id] if radio_id else []) + [
             "The install takes about 5 minutes. Do not disconnect the programming cable."]
+# An install for a radio on a programming cable (DM32).
+CABLE_TURN_ON = "Turn off the radio. Then turn it on again."
+INSTALL_CABLE_TURN_ON = CABLE_TURN_ON + "\n\nThe backup starts when the radio turns on."
+RESTORE_CABLE_TURN_ON = CABLE_TURN_ON + "\n\nThe restore continues when the radio turns on."
+INSTALL_CABLE_BACKUP = ("The backup is in progress. This takes about 10 minutes.\n\nDo not turn off the radio. "
+                        "Do not disconnect the programming cable.")
+CABLE_CARE = "Do not turn off the radio. Do not disconnect the programming cable."
+CABLE_BACKUP = "The backup is in progress.\n\n" + CABLE_CARE
+CABLE_SEND = "The firmware is being sent to the radio.\n\n" + CABLE_CARE
+CABLE_VERIFY = "The verification is in progress.\n\n" + CABLE_CARE
+CABLE_NOT_IN_MODE = "The radio is not in Firmware Update mode."
+CABLE_TURN_ON_SECONDS = 120         # then this text; the wait goes on behind it
+CABLE_NOT_TURNED_ON = "The radio was not found.\n\n" + CABLE_TURN_ON
+CABLE_TRY_AGAIN = "Try Again"
+
+
+def install_lines_cable(maker, folder, radio_id=None):
+    """As install_lines(), for a radio with the firmware of this maker on a programming cable.
+    The operator turns the radio on in the backup step."""
+    return ["The %s firmware and the %s codeplug are replaced." % (maker, maker),
+            "First, a Pre-S6 Backup of the radio is made and verified. It is kept in:",
+            str(folder),
+            "To undo the install, select %s in the Radio menu." % RESTORE_TYT_COMMAND,
+            "It returns the radio to the %s firmware and the codeplug that it has now." % maker,
+            ] + ([INSTALL_RADIO_ID_LINE % radio_id] if radio_id else []) + [
+            "The install takes about 15 minutes. Do not disconnect the programming cable.",
+            CABLE_PROMPTED]
+
+
 INSTALL_NAME = "Radio Name (for example the name of the user):"
 INSTALL_TYPE = ("Select the Radio Type. The Radio Type is on the label below the battery and on the box. "
                 "The wrong Radio Type gives the wrong transmit power. Do not guess.")
@@ -325,13 +386,11 @@ WRITE_CARE = "Do not disconnect the programming cable. Do not turn off the radio
 
 # Save before Write.
 SAVE_FIRST = "The changes are saved first, as revision %d of %s."
-SAVE_REPLACES = "The codeplug is saved first, as revision %d of %s. It replaces the saved codeplug."
-NAME_BEFORE_WRITE = "Name the codeplug. It is saved before the Write."
 
 
 def write_question(ident, save, set_clock, change=None):
     """(headline, lines, button) for the Confirm step of a Write. `save`: None, or
-    (revision, Codeplug Name, replaces) when the Write saves the codeplug first.
+    (revision, Codeplug Name) when the Write saves the codeplug first.
     `change`: a Radio ID change (core.radio_ids.Change): its question and its lines
     come first."""
     if change is not None:
@@ -340,8 +399,7 @@ def write_question(ident, save, set_clock, change=None):
         headline = "Write the codeplug to %s?" % (radio(ident) if ident is not None else "the radio")
         lines = []
     if save:
-        revision, name, replaces = save
-        lines.append((SAVE_REPLACES if replaces else SAVE_FIRST) % (revision, name))
+        lines.append(SAVE_FIRST % save)
     lines.append("Only the parts that are different are written. Then the radio resets, and the "
                  "codeplug is verified.")
     if set_clock:
@@ -383,6 +441,20 @@ MODEL_GET = "Get Model"
 MODEL_NOT_NOW = "Not Now"
 MODEL_LOOKING = "Looking for a newer World Magnetic Model..."
 MODEL_TIP = "Looks on the Internet for a newer World Magnetic Model for the Magnetic bearing."
+
+# Help > Update Sentinel6 CPS; more texts are in core/cps_update.py.
+CPS_COMMAND = "Update Sentinel6 CPS"
+CPS_TIP = "Looks on the Internet for a newer version of Sentinel6 CPS."
+CPS_LOOKING = "Looking for a newer version of Sentinel6 CPS..."
+CPS_NEWEST = "You have the newest version: Sentinel6 CPS %s."
+CPS_FOUND = ("Sentinel6 CPS %s is available. You have %s.\n\nWhen you click Update, Sentinel6 CPS installs the new "
+             "version and starts again. Your codeplugs, backups and settings do not change.")
+CPS_GO = "Update"
+CPS_GETTING = "Getting Sentinel6 CPS %s... %d of %d MB"
+CPS_STARTING = "Starting Sentinel6 CPS %s. This can take a minute..."
+CPS_EXAMINING = "Examining the file..."
+CPS_CANCELED = "The update was canceled. Sentinel6 CPS was not changed."
+
 MODEL_WRITTEN = "The magnetic model %s was written to the radio."
 MODEL_REFUSED = "The radio did not take the magnetic model %s."
 
@@ -403,10 +475,24 @@ def procedure(text):
     return "%s\n\n%s" % (text[0], "\n".join("%d.  %s" % (n, line) for n, line in enumerate(text[1], 1)))
 
 
-def update_stage_text(stage, recover=False, backup_folder=None, install=False):
+def cable_mode_text(again):
+    """`again`: Continue was clicked, and the radio was not in the mode."""
+    return (CABLE_NOT_IN_MODE + "\n\n" if again else "") + procedure(CABLE_UPDATE_MODE)
+
+
+def update_stage_text(stage, recover=False, backup_folder=None, install=False, cable=False, again=False):
     """What the Update Firmware dialog shows while a stage is in progress.
     `backup_folder`: a first install, after its backup: where the backup is.
-    `install`: a first install (the texts of step 4)."""
+    `install`: a first install (the texts of step 4).
+    `cable`: the radio is on a programming cable; `again`: see cable_mode_text()."""
+    if cable and install and stage in ("turn_on", "backup"):
+        return INSTALL_CABLE_TURN_ON if stage == "turn_on" else INSTALL_CABLE_BACKUP
+    if cable and stage == "mode":
+        return cable_mode_text(again)
+    if cable and stage in ("backup", "send", "verify"):
+        return {"backup": CABLE_BACKUP, "send": CABLE_SEND, "verify": CABLE_VERIFY}[stage]
+    if cable and stage == "normal":
+        return CABLE_STARTS
     if install and stage == "backup":
         return "A backup of the radio is taken before the install.\n\nDo not disconnect the programming cable."
     if install and stage in ("normal", "again"):
@@ -446,21 +532,23 @@ def update_question(ident, pkg):
             (FIRMWARE_TEST + "\n\n" if pkg.manifest.get("test_only") is True else "") +
             "The firmware on the radio is currently %s. The update is %s.\n\n"
             "A backup is taken automatically before the update. The update process takes "
-            "approximately 2 minutes. Follow the on-screen prompts."
+            "%s minutes. Follow the on-screen prompts."
             % (version_text(ident.firmware_version, ident.variant_firmware, ident.firmware_built),
-               version_text(pkg.version, pkg.variant, pkg.manifest["built"])),
+               version_text(pkg.version, pkg.variant, pkg.manifest["built"]),
+               "about 5" if on_cable(pkg.variant) else "approximately 2"),
             "Update")
 
 
 def version_text(version, variant, built):
     """'version 1.0.0, UV390 5W (11 December 2026, 21:40:13)'"""
-    parts = ["version %s" % version if version else "not a recognized release"]
+    parts = ["version %s" % version]
     if variant in TYPE_WORDS:
         parts.append(TYPE_WORDS[variant])
     return "%s (%s)" % (", ".join(parts), firmware_date(built))
 
 
 from ..core.model import RADIO_TYPE     # noqa: E402  the Radio Type of a Radio Profile: model and power
+from ..core import cablelink, model, radio_types     # noqa: E402  each type, also one that is not offered
 TYPE_WORDS = RADIO_TYPE                 # the type of a firmware: the same words, "UV390 5W"
 
 # -- Radio Profile ------------------
@@ -476,7 +564,7 @@ PROFILE_DELETE_TEXT = ("The backups, codeplugs and keys stay on this computer. "
 
 
 def profile_missing(radio_id):
-    return "Radio %s has no Radio Profile on this computer." % radio_id
+    return "%s has no Radio Profile on this computer." % ("This radio" if radio_id is None else "Radio %s" % radio_id)
 
 
 def profile_firmware(variant):
@@ -485,6 +573,8 @@ def profile_firmware(variant):
 
 
 def profile_name(radio_id, name):
+    if radio_id is None:                    # a radio with no Radio ID: its name only
+        return "radio %s" % (name or "with no Radio ID")
     return "radio %s (%s)" % (radio_id, name) if name else "radio %s" % radio_id
 
 
@@ -502,8 +592,9 @@ OFF_NO_RADIO = "Connect a radio in normal mode."
 OFF_BUSY = "Wait until the radio command ends."
 OFF_HAS_PROFILE = "This radio has a Radio Profile."
 OFF_RECOVER = "Recover needs one radio in Firmware Update mode."
-OFF_INSTALL = "Install needs one radio with TYT firmware."
-OFF_RESTORE_TYT = "Connect a Sentinel6 radio in normal mode, or one radio with TYT firmware."
+OFF_INSTALL = "Install needs one radio with the firmware of its manufacturer."
+OFF_RESTORE_CABLE = "This command is not for a %s."
+OFF_RESTORE_TYT = "Connect a Sentinel6 radio in normal mode, or one radio with %s firmware."
 OFF_NO_CHANGES = "There are no changes."
 OFF_NO_CODEPLUG = "Read a radio or open a saved codeplug first."
 OFF_NO_LIST = "Select Channels, Zones, Contacts, RX Group Lists, Encryption Keys or Fleet."
@@ -566,10 +657,12 @@ BUILT_WITH = (
         ("AppImage", "the one file for Linux", "https://appimage.org"),
         ("OpenGD77 fonts, by Roger Clark VK3KYY and Daniel Caujolle-Bert F1RMB",
          "the radio's letters in the Radio Screen (OpenGD77 licence)", None),
+        ("RadioFoundry, by the RadioFoundry Authors",
+         "the read program for the backup of a DM32, and the steps of its firmware update and its restore (MIT licence)", None),
         ("Noto Sans, by the Noto Project Authors",
          "the letters of the Sentinel6 Systems logo (SIL Open Font License 1.1)", None),
     )),
-    ("Sentinel6 firmware", "The OpenGD77 family has the OpenGD77 licence: BSD 3-clause with a clause that "
+    ("Sentinel6 firmware for the UV390", "The OpenGD77 family has the OpenGD77 licence: BSD 3-clause with a clause that "
                            "forbids commercial use.", (
         ("Phantom-OpenGD77, by x3n01d and checkra1n", "the source that the Sentinel6 firmware is made from",
          "https://github.com/x3n01d/Phantom-OpenGD77"),
@@ -586,9 +679,16 @@ BUILT_WITH = (
         ("CMSIS and CMSIS-DSP, by Arm", "the definitions of the processor core, and signal processing for SPDR",
          "https://github.com/ARM-software/CMSIS_5"),
         ("tiny-AES-c, by kokke", "the AES-256 core of Encryption", "https://github.com/kokke/tiny-AES-c"),
+        ("Terminus Font, Copyright (C) 2020 Dimitar Toshkov Zhekov",
+         "the letters of the screen: Sentinel6 Mono is made from it (SIL Open Font License 1.1)", None),
         ("newlib", "the C library", None),
         ("DSD-FME Basic Privacy table, Copyright (C) 2010 DSD Author",
          "a table for two older encryption types. The firmware does not use it now (ISC licence)", None),
+    )),
+    ("Sentinel6 firmware for the DM32", "The parts of Sentinel6 Systems have the licence GPL-3.0-or-later.", (
+        ("RadioFoundry, by the RadioFoundry Authors", "the source that this firmware is made from (MIT licence)",
+         "https://radiofoundry.org"),
+        ("Codec 2, by David Rowe", "the voice codec of SPDR (LGPL 2.1)", "https://github.com/drowe67/codec2"),
     )),
     ("Data", None, (
         ("World Magnetic Model, by NOAA NCEI and the British Geological Survey",
@@ -685,17 +785,21 @@ def firmware_found(entries):
     """(headline, explanation, button) after Check for New Firmware found firmware."""
     lines = ["%s, %s" % (e["version"], RADIO_TYPE[e["variant"]]) for e in entries]
     return ("Get the new firmware?",
-            "New firmware is available from Sentinel6 Systems on GitHub:\n\n%s\n\n"
+            "New firmware from Sentinel6 Systems is available:\n\n%s\n\n"
             "The firmware goes into the list. No data is written to a radio." % "\n".join(lines),
             "Get Firmware")
 
 
-FIRMWARE_NONE_NEW = "There is no new firmware. The list has all the firmware that is on GitHub."
+FIRMWARE_NONE_NEW = "There is no new firmware. The list has all the firmware that is available."
+FIRMWARE_LOOKING = "Looking for new firmware..."
 
 
 RECOVER_TITLE = "Recover"
 RECOVER_STEPS = ("Update", "Verification")
 RECOVER_STEP_OF = {"send": 0, "normal": 1, "verify": 1}
+# A radio on a programming cable starts Firmware Update mode during the Recover.
+RECOVER_CABLE_STEPS = ("Firmware Update mode",) + RECOVER_STEPS
+RECOVER_CABLE_STEP_OF = {"mode": 0, "send": 1, "normal": 2, "verify": 2}
 
 
 def profile_text(unit, entry):
@@ -719,17 +823,24 @@ def recover_question(unit, entry, pkg):
             "WARNING: A radio in Firmware Update mode cannot be identified. Make sure that the connected "
             "radio is %s, a %s radio. Do not write %s firmware to a radio of a different type.\n\n"
             "A backup cannot be taken in Firmware Update mode. The codeplug is not changed. "
-            "The update process takes approximately 1 minute. Follow the on-screen prompts."
-            % (name, TYPE_WORDS[pkg.variant], TYPE_WORDS[pkg.variant]),
+            "The update process takes %s. Follow the on-screen prompts."
+            % (name, TYPE_WORDS[pkg.variant], TYPE_WORDS[pkg.variant],
+               "about 5 minutes" if on_cable(pkg.variant) else "approximately 1 minute"),
             "Recover")
 
 
 def update_outcome(ticket, outcome):
     """The lines that give the result of a firmware update or a Recover."""
+    return _update_outcome(ticket, outcome) + ([OUT_OF_SERVICE] if getattr(outcome, "out_of_service", False) else [])
+
+
+def _update_outcome(ticket, outcome):
     if getattr(outcome, "installed", False):
         i = outcome.identity
         first = ("Installation successful and verified. %s has Sentinel6 firmware %s."
                  % (i.label or sentence(radio(i)), i.firmware_version or ticket.package.manifest.get("version", "")))
+        if ticket.port and ticket.backup_folder:        # not shown during the steps
+            first += "\n\n" + INSTALL_BACKUP % ticket.backup_folder
         if getattr(outcome, "radio_id", None):
             return [first, "The radio has Radio ID %d and an empty codeplug. To give the radio channels, "
                            "open a codeplug and click Write." % outcome.radio_id]
@@ -762,11 +873,37 @@ RESTORE_TYT_TITLE = "Restore to OEM Firmware"
 RESTORE_TYT_COMMAND = "Restore to OEM Firmware…"
 FRESH_CHOICE = "Factory Defaults"           # the name of the no-backup way: only here
 RESTORE_TYT_TIP = "Puts the OEM firmware back on a Sentinel6 radio, from its Pre-S6 Backup or with %s." % FRESH_CHOICE
+# A radio on a programming cable (DM32): Sentinel6 never changes the maker's codeplug in it, so there is no
+# empty memory. The second way needs only the maker's firmware file.
+FILE_CHOICE = "%s Firmware File"
+FILE_LINE = ("The radio gets the %s firmware from a file. The Sentinel6 codeplug and all encryption keys are erased. "
+             "The %s codeplug from before the install is still in the radio.")
+RESTORE_CABLE_TIP = "Puts the OEM firmware back on a Sentinel6 radio, from its Pre-S6 Backup or from a firmware file."
 RESTORE_TYT_STEPS = ("Backup", "Check", "Firmware Update mode", "Send TYT Firmware", "Normal mode",
                      "Write Pre-S6 Backup", "Verify")
 RESTORE_TYT_STEP_OF = {"backup": 0, "check": 1, "mode": 2, "send": 3, "normal": 4, "write": 5, "verify": 6}
 FRESH_STEPS = ("Backup", "Check", "Firmware Update mode", "Send TYT Firmware", "Normal mode",
                "Erase Memory", "Verify")
+
+
+def maker_of(variant):
+    """'TYT' or 'Baofeng': who made the OEM firmware of a radio of this Radio Type."""
+    maker = radio_types.TYPES[variant].maker if variant in radio_types.TYPES else None
+    return maker[0] if maker else "TYT"
+
+
+def on_cable(variant):
+    return variant in radio_types.TYPES and radio_types.TYPES[variant].link == radio_types.CABLE
+
+
+def restore_steps(variant, fresh=False):
+    """The step names of Restore to OEM Firmware for a radio of this Radio Type."""
+    steps = [name.replace("TYT", maker_of(variant)) for name in (FRESH_STEPS if fresh else RESTORE_TYT_STEPS)]
+    if fresh and on_cable(variant):
+        steps[RESTORE_TYT_STEP_OF["write"]] = "Erase Sentinel6 Data"
+    return tuple(steps)
+
+
 # The first page.
 RESTORE_HOW = "How do you want to restore the radio?"
 PRE_S6_CHOICE = "Pre-S6 Backup"
@@ -776,14 +913,15 @@ FRESH_LINE = "The radio gets the TYT firmware and an empty memory. All codeplug 
 def pre_s6_line(taken):
     return ("Restores the radio as it was on %s, before Sentinel6 was installed: its own channels, contacts, keys "
             "and settings." % long_date(taken))
-TYT_FILE_TITLE = "TYT Firmware File"
+TYT_FILE_TITLE = "%s Firmware File"
 NO_PRE_S6_BACKUP = "There is no Pre-S6 Backup of this radio."
 DO_NOT_DISCONNECT = "Do not disconnect the programming cable. Do not turn off the radio."
 
 
 def tyt_file_text(variant):
-    return ("Sentinel6 CPS does not include TYT firmware. Select the TYT firmware file for the %s. "
-            "The file is checked before it is used." % RADIO_TYPE[variant])
+    maker = maker_of(variant)
+    return ("Sentinel6 CPS does not include %s firmware. Select the %s firmware file for the %s. "
+            "The file is checked before it is used." % (maker, maker, RADIO_TYPE[variant]))
 
 
 def long_date(taken):
@@ -801,16 +939,56 @@ def restore_tyt_name(ident):
     return "radio %s" % (ident.label or ident.radio_id or ident.unit)
 
 
+def firmware_name(tyt):
+    """'TYT firmware S219.043', or 'the Baofeng firmware' when the version is not known."""
+    maker = maker_of(tyt.variant)
+    return "%s firmware %s" % (maker, tyt.version) if tyt.version else "the %s firmware" % maker
+
+
+def restore_file_question(ident, tyt):
+    """(headline, explanation, button) before the restore of a radio on a programming cable from a firmware file."""
+    maker = maker_of(tyt.variant)
+    return ("Put the %s firmware back on %s?" % (maker, restore_tyt_name(ident)),
+            ("The radio gets %s.\n\n"
+            "The Sentinel6 firmware, the Sentinel6 codeplug and all Sentinel6 encryption keys are erased from "
+            "the radio. The radio cannot give them back.\n\n"
+            "The %s codeplug from before the install is still in the radio.\n\n"
+            "A backup of the radio is taken before anything changes.\n\n" + CABLE_PROMPTED + "\n\n"
+            "Do not turn off the radio or disconnect the cable until you are told to.")
+            % (firmware_name(tyt), maker),
+            "Erase and Restore")
+
+
+def restore_cable_resume_question(ident, variant, sent, fresh):
+    """The same when a restore of a radio on a programming cable stopped."""
+    maker, name = maker_of(variant), restore_tyt_name(ident)
+    if not sent:
+        return ("Send the %s firmware to %s again?" % (maker, name),
+                "The transfer of the %s firmware to this radio stopped before the end.\n\n"
+                "WARNING: A radio in Firmware Update mode cannot be identified. Make sure that the connected "
+                "radio is %s.\n\n%s" % (maker, name, CABLE_PROMPTED),
+                "Send")
+    if fresh:
+        return ("Erase the Sentinel6 data of %s?" % name,
+                "%s has the %s firmware, but its Sentinel6 data was not erased completely. Before the erase, the "
+                "connected radio is checked: it must be %s.\n\n%s" % (sentence(name), maker, name, CABLE_PROMPTED),
+                "Erase")
+    headline, text, go = restore_tyt_resume_question(ident)
+    return headline, text.replace("TYT", maker) + "\n\n" + CABLE_PROMPTED, go
+
+
 def restore_tyt_question(ident, tyt, about):
     """(headline, explanation, button) for the yes before Restore to OEM Firmware."""
-    return ("Put the TYT firmware back on %s?" % restore_tyt_name(ident),
-            "The radio gets TYT firmware %s and its Pre-S6 Backup from %s: its own channels, contacts, keys and "
+    maker = maker_of(tyt.variant)
+    return ("Put the %s firmware back on %s?" % (maker, restore_tyt_name(ident)),
+            ("The radio gets %s and its Pre-S6 Backup from %s: its own channels, contacts, keys and "
             "settings from that day.\n\n"
             "The Sentinel6 firmware, the Sentinel6 codeplug and all Sentinel6 encryption keys are erased from "
             "the radio.\n\n"
             "A backup of the radio is taken before anything changes.\n\n"
-            "Do not turn off the radio or disconnect the cable until you are told to."
-            % (tyt.version, long_date(about.get("taken"))),
+            + (CABLE_PROMPTED + "\n\n" if on_cable(tyt.variant) else "") +
+            "Do not turn off the radio or disconnect the cable until you are told to.")
+            % (firmware_name(tyt), long_date(about.get("taken"))),
             "Restore")
 
 
@@ -842,6 +1020,26 @@ def restore_tyt_resume_question(ident):
             "Write")
 
 
+def restore_cable_stage_text(stage, maker, fresh=False, again=False):
+    """The same for a radio on a programming cable."""
+    if stage == "check":
+        return ("Checking the %s firmware file" % maker if fresh else "Checking the Pre-S6 Backup") + "\n\n" + DO_NOT_DISCONNECT
+    if stage == "mode":
+        return cable_mode_text(again)
+    if stage == "backup":
+        return CABLE_BACKUP
+    if stage == "write" and fresh:
+        return "Erasing the Sentinel6 data\n\n" + DO_NOT_DISCONNECT
+    if stage == "send":
+        return "Sending the %s firmware\n\n" % maker + DO_NOT_DISCONNECT
+    if stage == "normal":
+        return ("The %s firmware was written to the radio. The radio starts by itself.\n\n"
+                "The next step starts when the radio answers." % maker)
+    if stage == "turn_on":
+        return RESTORE_CABLE_TURN_ON
+    return restore_tyt_stage_text(stage)
+
+
 def restore_tyt_stage_text(stage, fresh=False):
     """What the Restore to OEM Firmware window shows while a stage is in progress."""
     if fresh and stage in ("check", "send", "normal", "write"):
@@ -865,6 +1063,13 @@ def restore_tyt_stage_text(stage, fresh=False):
 
 def restore_tyt_outcome(ticket, outcome):
     """The done line of Restore to OEM Firmware."""
+    if on_cable(ticket.tyt.variant):
+        maker = maker_of(ticket.tyt.variant)
+        more = ("" if ticket.folder is None else
+                " and its Pre-S6 Backup from %s" % long_date(ticket.about.get("taken")))
+        return ["Done. %s has %s%s. The Sentinel6 codeplug and all Sentinel6 encryption keys are erased."
+                % (sentence(restore_tyt_name(ticket.identity)), firmware_name(ticket.tyt), more),
+                CABLE_TURN_ON + " Program the radio with %s's own CPS from now on." % maker]
     if ticket.folder is None:               # Factory Defaults
         return ["Done. %s has TYT firmware %s and an empty memory. Program it with TYT's own CPS before you "
                 "use it." % (sentence(restore_tyt_name(ticket.identity)), ticket.tyt.version or "")]
@@ -873,20 +1078,33 @@ def restore_tyt_outcome(ticket, outcome):
                              long_date(ticket.about.get("taken")))]
 
 
+# A radio whose session could not be ended (the cable was pulled): it receives nothing and its keys
+# do nothing until it is turned off and on.
+from ..core.oglink import OUT_OF_SERVICE     # noqa: E402
+
+
+def canceled(report):
+    """The line after Cancel at the question of a Restore: the radio was read before the question."""
+    return CANCELED + (" " + OUT_OF_SERVICE if getattr(report, "out_of_service", False) else "")
+
+
 def stopped(message, report, kind=RESTORE):
     """Why a Write or a Restore did not finish, and the condition of the radio."""
     name = "Write" if kind == WRITE else "Restore"
     unable = "Unable to write to the radio. " if kind == WRITE else "Unable to restore the radio. "
     if report is not None and report.writing_started:
         text = "%s failed. The radio has only a part of the data. %s" % (name, message)
+        if getattr(report, "out_of_service", False):
+            text += " " + OUT_OF_SERVICE
         if kind == WRITE:
             text += " Perform the Write again."
         if report.backup_folder and str(report.backup_folder) not in message:
             text += " The backup from before the write is in %s." % report.backup_folder
         return text
+    after = " " + OUT_OF_SERVICE if getattr(report, "out_of_service", False) else ""
     if NOT_WRITTEN in message:
-        return unable + message
-    return "%s%s %s" % (unable, message, NOT_WRITTEN)
+        return unable + message + after
+    return "%s%s %s" % (unable, message, NOT_WRITTEN) + after
 
 
 # A plain description under the title of a screen, for a person who does not know the radio
@@ -920,8 +1138,7 @@ USB_PTT_HINT = ("When USB PTT is on, a program on the computer can make the radi
                 "until you turn it off.")
 TURN_ON, TURN_OFF, READ_BATTERY = "Turn On", "Turn Off", "Read Battery"
 USB_PTT_QUESTION = "Turn on USB PTT? A program on the computer can then make the radio transmit."
-# Not final: the same window for a radio on a programming cable. It has no
-# USB PTT. Not shown before such a radio is offered.
+# The same window for a radio on a programming cable. It has no USB PTT.
 BATTERY_COMMAND, BATTERY_TITLE = "Battery…", "Battery"
 BATTERY_TIP = "Shows the battery report of the radio."
 BATTERY_LINES = ("Voltage", "Battery", "Low Battery", "Transmitting", "Calibration", "Time Since Power-Up")
@@ -957,7 +1174,7 @@ def battery_values(b):
 # -- Radio > Select Programming Cable (DM32, DB25) ---------------------
 CABLE_COMMAND = "Select Programming Cable…"
 CABLE_TITLE = "Select Programming Cable"
-CABLE_TIP = "Selects the cable that the program uses for a DM32 or a DB25."
+CABLE_TIP = "Selects the programming cable of the DM32."
 
 
 def cable_row(device):

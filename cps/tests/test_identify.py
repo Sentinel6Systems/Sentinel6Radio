@@ -4,6 +4,7 @@
     python3 -m unittest discover -s tests
 """
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import struct
 import sys
 import unittest
@@ -66,40 +67,31 @@ class Identify(unittest.TestCase):
         self.assertEqual((i.radio_id, i.radio_name), (1102, "A"))
         self.assertEqual((i.variant_firmware, i.variant_hardware, i.variants_agree), ("5w", None, None))
         self.assertEqual(i.firmware_version, "1.0.0")
-        self.assertTrue(i.firmware_confirmed)           # build time as read from a radio
         self.assertEqual(i.settings_layout, "0x4781")
         self.assertEqual(len(i.unit), 12)
         self.assertEqual(i.problems, [])
 
     def test_10w_radio_on_10w_image(self):
-        i = tyt_og.identify(FakeRadio(revision="UNKNOWN", mark=0xF4, radio_id=b"\x00\x00\x11\x01"), BUILDS)
+        i = tyt_og.identify(FakeRadio(revision="UNKNOWN", built="20261211214606", mark=0xF4, radio_id=b"\x00\x00\x11\x01"), BUILDS)
         self.assertEqual(i.radio_type, "tyt-mduv390-10w")
         self.assertEqual(i.radio_id, 1101)
         self.assertTrue(i.variants_agree)
 
-    def test_the_features_bit_decides_when_5_and_10_watt_share_a_date(self):
-        # 1.3.31: both builds have one revision and one built date. A 10 W radio read as UV390 5W.
-        five, ten = ({"platform_code": 6, "revision": "S6-1.3.31", "variant": v, "version": "1.3.31",
-                      "built": "20261219043003"} for v in ("5w", "10w"))
-        for builds in ([five, ten], [ten, five]):
-            self.assertEqual(tyt_og.match_build(builds, 6, "S6-1.3.31", "20261219043003", tyt_og.FEATURE_10W),
-                             ("10w", "1.3.31", True, None))
-            self.assertEqual(tyt_og.match_build(builds, 6, "S6-1.3.31", "20261219043003", 0),
-                             ("5w", "1.3.31", True, None))
-            i = tyt_og.identify(FakeRadio(revision="S6-1.3.31", built="20261219043003",
-                                          features=tyt_og.FEATURE_10W, radio_id=b"\x00\x00\x11\x01"), builds)
-            self.assertEqual((i.variant_firmware, i.radio_type, i.firmware_confirmed),
-                             ("10w", "tyt-mduv390-10w", True))
-        # Only the 5 W build is known: a 10 W radio still reads as UV390 10W, not confirmed.
-        self.assertEqual(tyt_og.match_build([five], 6, "S6-1.3.31", "20261219043003", tyt_og.FEATURE_10W),
-                         ("10w", "1.3.31", False, None))
+    def test_the_gps_receiver(self):
+        for features, answer in ((0, None), (0x40, True), (0x80, False), (0xC0, None), (0x88, False)):
+            ident = tyt_og.identify(FakeRadio(features=features))
+            self.assertIs(ident.gps, answer, features)
+
+    def test_the_features_bit_decides_between_5_and_10_watt(self):
+        for features, variant in ((tyt_og.FEATURE_10W, "10w"), (0, "5w")):
+            self.assertEqual(tyt_og.firmware_of(BUILDS, 6, "S6-1.3.31", features), (variant, "1.3.31"))
+            self.assertEqual(tyt_og.firmware_of([], 6, "S6-9.9.9-X", features), (variant, "9.9.9-X"))
 
     def test_radio_c_as_read_on_the_bench(self):
         # C is a 10 W radio on the 10 W image, and its hardware mark reads 0xFF.
         i = tyt_og.identify(FakeRadio(revision="UNKNOWN", built="20261211214606", mark=0xFF,
                                       radio_id=b"\x00\x00\x11\x01"), BUILDS)
         self.assertEqual(i.radio_type, "tyt-mduv390-10w")
-        self.assertTrue(i.firmware_confirmed)
         self.assertIsNone(i.variant_hardware)
         self.assertEqual(i.problems, [])
 
@@ -113,22 +105,6 @@ class Identify(unittest.TestCase):
         i = tyt_og.identify(FakeRadio(revision="abc1234"), BUILDS)
         self.assertIsNone(i.radio_type)
         self.assertTrue(any("not recognized" in p for p in i.problems))
-
-    def test_confirmed_build_has_no_version_note(self):
-        i = tyt_og.identify(FakeRadio(), BUILDS)
-        self.assertFalse(any("not confirmed" in n or "development" in n for n in i.notes))
-
-    def test_development_build_is_not_called_a_release(self):
-        i = tyt_og.identify(FakeRadio(built="20261211212405"), BUILDS)
-        self.assertEqual(i.radio_type, "tyt-mduv390-5w")
-        self.assertIsNone(i.firmware_version)
-        self.assertFalse(i.firmware_confirmed)
-        self.assertTrue(any("development version" in n for n in i.notes))
-
-    def test_build_date_not_on_record_yet(self):
-        i = tyt_og.identify(FakeRadio(), [dict(BUILDS[0], built=None)])
-        self.assertEqual(i.firmware_version, "1.0.0")
-        self.assertFalse(i.firmware_confirmed)
 
     def test_blank_factory_data(self):
         i = tyt_og.identify(FakeRadio(registers=False), BUILDS)
@@ -148,7 +124,7 @@ class Identify(unittest.TestCase):
         tyt_og.identify(radio, BUILDS)
         self.assertEqual({a for a, _, _ in radio.requests},
                          {oglink.AREA_RADIO_INFO, oglink.AREA_FLASH, oglink.AREA_SECURITY})
-        self.assertFalse([m for m in dir(oglink.OgLink) if "write" in m or "erase" in m or "send" in m])
+        self.assertFalse([m for m in dir(oglink.OgLink) if "write" in m or "erase" in m or "restart" in m or ("send" in m and m != "_send")])
 
 
 class UsbText(unittest.TestCase):

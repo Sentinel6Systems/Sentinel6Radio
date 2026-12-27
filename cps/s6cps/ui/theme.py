@@ -33,8 +33,8 @@ NIGHT = dict(BG="#000000", CARD="#120000", ALT="#1A0000", RAISED="#260000", EDGE
 # by the text of the radio's mode badge. The only place in the CPS that has them: a radio colour
 # change is one edit here. At night the radio's reds; the badge text tells the modes apart.
 MODE_COLOURS = {
-    "day": {"FM": "#35D07F", "FMN": "#35D07F", "DMR": "#3BA7FF", "SPDR": "#C040FF"},
-    "night": {"FM": "#C00000", "FMN": "#C00000", "DMR": "#903000", "SPDR": "#B00040"},
+    "day": {"FM": "#35D07F", "FMN": "#35D07F", "DMR": "#3BA7FF", "SPDR": "#C040FF", "SPDR+": "#C040FF"},
+    "night": {"FM": "#C00000", "FMN": "#C00000", "DMR": "#903000", "SPDR": "#B00040", "SPDR+": "#B00040"},
 }
 
 

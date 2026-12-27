@@ -3,6 +3,7 @@
 """Offline tests for Set Up This Computer (Linux). Nothing is run as the administrator:
 the command that would run is given to a stand-in."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import sys
 import tempfile
 import unittest
@@ -39,7 +40,7 @@ class SetUpThisComputer(unittest.TestCase):
             self.assertIn('"%04x"' % vid, setup.RULES)
             self.assertIn('"%04x"' % pid, setup.RULES)
         lines = [l for l in setup.RULES.splitlines() if l and not l.startswith("#")]
-        self.assertEqual(len([l for l in lines if 'TAG+="uaccess"' in l]), 2)
+        self.assertEqual(len([l for l in lines if 'TAG+="uaccess"' in l]), 6)     # 2 for USB, 4 for programming cables
         self.assertNotIn("GROUP", setup.RULES)                              # no group that some distributions do not have
 
     def test_needed_until_the_rules_are_there(self):

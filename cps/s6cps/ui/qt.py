@@ -15,4 +15,24 @@ except ImportError:
 
 Qt = QtCore.Qt
 
-__all__ = ["QtCore", "QtGui", "QtWidgets", "Qt", "Signal", "BINDING"]
+
+def before_end():
+    """Call this when the window is closed, before the application object goes.
+
+    PyQt6 deletes every object that Python still owns when the QApplication goes. It does this while it
+    walks its table of all objects, and the deletes change that table: it can go on in memory that is free
+    already ("Segmentation fault" at the end of the program). Here Python gives up those objects, so
+    nothing is deleted during the walk; their memory is freed when the program ends a moment later. The
+    QApplication itself ends as usual. PySide6 does not have this fault."""
+    if BINDING != "PyQt6":
+        return
+    import gc
+    from PyQt6 import sip
+    for thing in gc.get_objects():
+        kind = type(thing)              # not isinstance(): that asks the object, and a dead weak reference raises
+        if (issubclass(kind, QtCore.QObject) and not issubclass(kind, QtCore.QCoreApplication)
+                and not sip.isdeleted(thing) and sip.ispyowned(thing)):
+            sip.transferto(thing, None)
+
+
+__all__ = ["QtCore", "QtGui", "QtWidgets", "Qt", "Signal", "BINDING", "before_end"]

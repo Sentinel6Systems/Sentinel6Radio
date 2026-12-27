@@ -21,7 +21,7 @@ SMALL, BOLD, MEDIUM, BIG = "font_6x8", "font_6x8_bold", "font_8x16", "font_16x32
 
 
 def shown(rgb):
-    """A 24-bit colour as the panel shows it: cut to RGB565, the top bits repeated (SCREEN-LAYOUT 5)."""
+    """A 24-bit colour as the panel shows it: cut to RGB565, the top bits repeated."""
     r, g, b = rgb >> 19 & 0x1F, rgb >> 10 & 0x3F, rgb >> 3 & 0x1F
     return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2)
 
@@ -31,12 +31,12 @@ def colours(night):
 
 
 def mode_of(c):
-    """(badge text, colour name) as the radio (firmware 1.3.42, SCREEN-LAYOUT 5): the mode
-    only. FM (also at 12.5 kHz), DMR (clear or encrypted) or SPDR. There is no KEY? badge and
+    """(badge text, colour name) as the radio (firmware 1.3.42): the mode
+    only. FM (also at 12.5 kHz), DMR (clear or encrypted), SPDR or SPDR+ (3200). There is no KEY? badge and
     no red edge for a missing key. The key icons show only while a call is decoded; the
     preview draws the idle card, which has no icon."""
     if c.mode == "SPDR":
-        return "SPDR", "VIOLET"
+        return cp.spdr_badge(c), "VIOLET"
     if c.mode in cp.DIGITAL:
         return "DMR", "BLUE"
     return "FM", "GREEN"
@@ -111,7 +111,7 @@ LINE = 13           # medium characters on one line of the name (13 x 8 = 104 px
 
 
 def name_lines(name):
-    """[(text, font, reduced, y)] by the name rule (SCREEN-LAYOUT 4, firmware 1.3.41): 1-6
+    """[(text, font, reduced, y)] by the name rule (firmware 1.3.41): 1-6
     characters big, 7-9 reduced, 10-13 medium on one line, 14-16 medium on two lines. The
     split is at the last space that keeps both lines within 13 characters, else at 13; the
     spaces at the split are dropped. A name is never cut."""

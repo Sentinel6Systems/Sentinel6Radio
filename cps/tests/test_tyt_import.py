@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Sentinel6 Systems
 """Import TYT Codeplug: a file of the TYT CPS becomes a codeplug. All data here is made up."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import os
 import struct
 import sys
@@ -179,7 +180,7 @@ class IntoACodeplug(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(self.result.settings, {
             "write": False, "leds": True, "welcome_1": "HELLO", "welcome_2": "TEST", "backlight_timeout": 15,
-            "time_zone": 64 - 20, "tx_beep": 1, "sb1_short": 2, "sb1_long": 1, "sb2_long": 3})
+            "tx_beep": 1, "sb1_short": 2, "sb1_long": 1, "sb2_long": 3})
         self.assertEqual(st.problems(dict(self.result.settings, write=True)), [])
         f = full()
         f.put(0x2081, b"\x7b")                          # all tones off

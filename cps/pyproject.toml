@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "s6cps"
-version = "1.5.0"
+version = "1.5.1"
 description = "Sentinel6 CPS: programming software for radios with Sentinel6 firmware"
 requires-python = ">=3.10"
 license = {text = "LicenseRef-BSD-3-Clause-NoCommercial: BSD 3-clause with a clause that forbids commercial use (see LICENSE)"}

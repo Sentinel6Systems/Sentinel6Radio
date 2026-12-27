@@ -49,6 +49,7 @@ class Result:
     folder: Path
     manifest: dict
     data: dict           # file name -> bytes, as saved
+    out_of_service: bool = False    # True: the backup is complete, but the radio did not get the end of the session
 
 
 def differences(a, b, block=4096):
@@ -173,8 +174,10 @@ def load(folder):
     """A saved backup, checked against its own checksums."""
     folder = Path(folder)
     try:
-        manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        manifest = paths.read_json(folder / MANIFEST)
+    except ValueError as e:
+        raise BackupError("Unable to read the backup %s. %s" % (folder, e))
+    except OSError as e:
         raise BackupError("%s is not a Sentinel6 CPS backup: %s" % (folder, e))
     data = {}
     for f in manifest.get("files", []):

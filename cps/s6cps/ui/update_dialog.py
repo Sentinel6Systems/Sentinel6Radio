@@ -14,12 +14,16 @@ import html
 import threading
 
 from .. import actions
-from ..core import paths
+from ..core import oglink, paths, radio_types
 from . import words
 from .qt import Qt, QtCore, QtGui, QtWidgets, Signal
 from .widgets import Toggle, label, question_box, table, trash_icon
 
-WAITS = ("mode", "normal", "again")          # the stages that wait for the operator: Cancel is possible
+WAITS = ("turn_on", "mode", "normal", "again")          # the stages that wait for the operator
+# Cancel is shown only in a stage that it can stop at once and with no harm: the waits, and each stage before
+# the first write to the radio. In all other stages there is no Cancel, and Esc and the X do nothing.
+NOT_WRITTEN_YET = ("backup", "check", "read", "compare", "mode")
+WRITES = ("send", "write")
 
 
 class FirmwareWorker(QtCore.QThread):
@@ -69,7 +73,7 @@ class FirmwareDialog(QtWidgets.QDialog):
         layout.addWidget(self.message)
         row = QtWidgets.QHBoxLayout()
         self.check_button = QtWidgets.QPushButton(words.FIRMWARE_CHECK)
-        self.check_button.setToolTip("<qt>Looks for new firmware from Sentinel6 Systems on GitHub. "
+        self.check_button.setToolTip("<qt>Looks on the Internet for new firmware from Sentinel6 Systems. "
                                      "This uses the Internet. No data is written to a radio.</qt>")
         self.import_button = QtWidgets.QPushButton(words.FIRMWARE_IMPORT)
         self.import_button.setToolTip("<qt>Adds the firmware of an update package file (.s6fw) to the list.</qt>")
@@ -144,6 +148,7 @@ class FirmwareDialog(QtWidgets.QDialog):
         self.working = on
         for button in [self.check_button, self.import_button, self.ok_button] + self.trash:
             button.setEnabled(not on)
+        self.cancel_button.setVisible(not on)       # a file that is being received is completed first
         if not on:
             self.ok_button.setEnabled(bool(self.items))
 
@@ -195,7 +200,7 @@ class FirmwareDialog(QtWidgets.QDialog):
             super().reject()
 
     def check(self):
-        self.say("Looking for new firmware on GitHub...")
+        self.say(words.FIRMWARE_LOOKING)
         self.start(actions.firmware_check, self.checked)
 
     def checked(self, entries):
@@ -290,8 +295,9 @@ class CodecDialog(QtWidgets.QDialog):
         self.message.setStyleSheet("color: %s;" % self.colours["RED" if problem else "DIM"])
 
     def busy(self, on):
-        for button in (self.get_button, self.file_button, self.cancel_button):
+        for button in (self.get_button, self.file_button):
             button.setEnabled(not on)
+        self.cancel_button.setVisible(not on)       # a file that is being received is completed first
 
     def get(self):
         self.say("Getting the voice codec file...")
@@ -394,24 +400,55 @@ class UpdateWorker(QtCore.QThread):
     progress = Signal(int, int, str)
     done = Signal(object)               # the lines of the result
     failed = Signal(str)
+    canceled = Signal(str)              # the operator clicked Cancel: not a fault
 
-    def __init__(self, sequence, outcome_text=None):
+    def __init__(self, sequence, outcome_text=None, first=None):
         super().__init__()
+        self.at, self.wrote = first, False      # the stage now; a write to the radio started
+        self.lock = threading.Lock()            # a click on Cancel and the start of a stage, one after the other
         self.sequence = sequence            # sequence(stage, progress, canceled) -> (ticket, outcome)
         self.outcome_text = outcome_text or words.update_outcome
         self.cancel = threading.Event()
         self.ticket = None                  # what the steps established so far
 
+    def can_cancel(self):
+        return self.at in WAITS or (self.at in NOT_WRITTEN_YET and not self.wrote)
+
+    def stop(self):
+        """Cancel. False: a stage started that cannot be stopped, and the click has no effect."""
+        with self.lock:
+            if self.can_cancel():
+                self.cancel.set()
+            return self.cancel.is_set()
+
+    def look(self):
+        """Stop here if Cancel was clicked and nothing is written yet. The waits look for themselves."""
+        if self.cancel.is_set() and self.at in NOT_WRITTEN_YET:
+            raise oglink.Canceled(words.CANCELED)
+
+    def nap(self, seconds):
+        """The pauses of the steps: Cancel ends them."""
+        self.cancel.wait(seconds)
+
     def tell(self, name, ticket):
+        with self.lock:
+            self.look()
+            self.at, self.wrote = name, self.wrote or name in WRITES
+            if not self.can_cancel():
+                self.cancel.clear()             # clicked when the radio was found already: the steps go on
         if ticket is not None:
             self.ticket = ticket
         self.stage.emit(name)
 
+    def on_step(self, done, total, text):
+        self.look()
+        self.progress.emit(done, total, text)
+
     def run(self):
         try:
-            ticket, outcome = self.sequence(self.tell, self.progress.emit, self.cancel.is_set)
-        except actions.ActionError as e:
-            self.failed.emit(str(e))
+            ticket, outcome = self.sequence(self.tell, self.on_step, self.cancel.is_set)
+        except (actions.ActionError, oglink.Canceled) as e:
+            (self.canceled if self.cancel.is_set() else self.failed).emit(str(e))
         except Exception as e:
             self.failed.emit("Program error: %r." % e)
         else:
@@ -425,7 +462,9 @@ class UpdateDialog(QtWidgets.QDialog):
         Recover; None for an update of an identified radio. `install`: (Radio
         Type, Radio Name) for a first install on a radio with TYT firmware.
         `restore`: Restore to OEM Firmware, ("run", Pre-S6 Backup folder, TytFile),
-        ("fresh", TytFile) for Factory Defaults, or ("resume", Hardware ID, fresh);
+        ("fresh", TytFile) for Factory Defaults, or ("resume", Hardware ID, fresh;
+        for a radio on a programming cable also its Radio Type, if its firmware was
+        sent, and the maker's file or None);
         `package` is then None. `finish`: steps 4 and 5 of an install that stopped
         after its firmware was sent (actions.install_finish).
 
@@ -447,6 +486,8 @@ class UpdateDialog(QtWidgets.QDialog):
         self.fresh = restore is not None and (restore[0] == "fresh" or (restore[0] == "resume" and restore[2]))
         outcome_text = None
         self.stage_text = None              # the texts of the steps, if not the ones of a firmware update
+        self.on_cable = False               # a Recover or a Restore to OEM Firmware for a radio on a programming cable
+        self.cable_install = False          # an install for a radio on a programming cable
         self.skip_marks = write is not None     # steps that did not run get "–" (a Write that sends nothing)
         tyt = restore[2] if restore and restore[0] == "run" else restore[1] if restore and restore[0] == "fresh" else None
         if write is not None:
@@ -455,13 +496,26 @@ class UpdateDialog(QtWidgets.QDialog):
             self.stage_text = words.write_stage_text
             self.setWindowTitle(words.WRITE_TITLE)
         elif restore is not None:
-            self.names = words.FRESH_STEPS if self.fresh else words.RESTORE_TYT_STEPS
+            variant = tyt.variant if tyt else restore[3] if len(restore) > 3 else None
+            self.on_cable = words.on_cable(variant)
+            self.maker = words.maker_of(variant)
+            self.names = words.restore_steps(variant, self.fresh)
             self.step_of = words.RESTORE_TYT_STEP_OF
+            if self.on_cable:               # the operator turns the radio off and on: a part of this step
+                self.step_of = dict(self.step_of, turn_on=self.step_of["write"])
             if restore[0] in ("run", "fresh"):
                 first = "backup"
                 folder = restore[1] if restore[0] == "run" else None
-                sequence = lambda stage, progress, canceled: actions.restore_tyt_run(
-                    folder, tyt, stage, progress, canceled)
+                if self.on_cable:
+                    sequence = lambda stage, progress, canceled: actions.restore_cable_run(
+                        folder, tyt, stage, progress, canceled, pause=self.nap, started=self.mode_is_on)
+                else:
+                    sequence = lambda stage, progress, canceled: actions.restore_tyt_run(
+                        folder, tyt, stage, progress, canceled, pause=self.nap)
+            elif self.on_cable:             # ("resume", Hardware ID, fresh, Radio Type, sent, the maker's file or None)
+                first = "turn_on" if restore[4] else "mode"
+                sequence = lambda stage, progress, canceled: actions.restore_cable_resume(
+                    restore[1], restore[5], stage, progress, canceled, pause=self.nap, started=self.mode_is_on)
             else:
                 first = "write"
                 sequence = lambda stage, progress, canceled: actions.restore_tyt_resume(restore[1], stage, progress)
@@ -469,25 +523,43 @@ class UpdateDialog(QtWidgets.QDialog):
             self.setWindowTitle(words.RESTORE_TYT_TITLE)
         elif finish:
             self.names, self.step_of, first = words.INSTALL_STEPS, words.INSTALL_STEP_OF, "normal"
-            sequence = lambda stage, progress, canceled: actions.install_finish(stage, progress, canceled)
+            if finish == "send":                # a radio on a cable whose transfer stopped: it is sent again
+                self.cable_install, first = True, "mode"
+            sequence = lambda stage, progress, canceled: actions.install_finish(
+                stage, progress, canceled, started=self.mode_is_on, pause=self.nap)
             self.setWindowTitle(words.INSTALL_TITLE)
         elif install is not None:
             self.names, self.step_of, first = words.INSTALL_STEPS, words.INSTALL_STEP_OF, "backup"
-            sequence = lambda stage, progress, canceled: actions.install_run(
-                package, install[0], install[1], stage, progress, canceled, radio_id=install[2])
+            if radio_types.TYPES[install[0]].link == radio_types.CABLE:
+                self.cable_install, first = True, "turn_on"
+                self.step_of = dict(self.step_of, turn_on=self.step_of["backup"])
+                sequence = lambda stage, progress, canceled: actions.install_run_cable(
+                    package, install[1], stage, progress, canceled, started=self.mode_is_on,
+                    radio_id=install[2], pause=self.nap)
+            else:
+                sequence = lambda stage, progress, canceled: actions.install_run(
+                    package, install[0], install[1], stage, progress, canceled, radio_id=install[2],
+                    pause=self.nap)
             self.setWindowTitle(words.INSTALL_TITLE)
         elif recover_unit is None:
             self.names, self.step_of, first = words.UPDATE_STEPS, words.UPDATE_STEP_OF, "backup"
-            sequence = lambda stage, progress, canceled: actions.update_run(package, stage, progress, canceled)
+            sequence = lambda stage, progress, canceled: actions.update_run(
+                package, stage, progress, canceled, started=self.mode_is_on, pause=self.nap)
             self.setWindowTitle(words.UPDATE_TITLE)
         else:
             self.names, self.step_of, first = words.RECOVER_STEPS, words.RECOVER_STEP_OF, "send"
+            if package is not None and radio_types.TYPES[package.variant].link == radio_types.CABLE:
+                self.names, self.step_of, first = words.RECOVER_CABLE_STEPS, words.RECOVER_CABLE_STEP_OF, "mode"
+                self.on_cable = True
             sequence = lambda stage, progress, canceled: actions.recover_run(
-                package, recover_unit, stage, progress, canceled)
+                package, recover_unit, stage, progress, canceled, started=self.mode_is_on, pause=self.nap)
             self.setWindowTitle(words.RECOVER_TITLE)
+        self.recover = recover_unit is not None
+        self.mode_started = threading.Event()   # a radio on a cable: the operator clicked Continue
         self.done_before = set()            # a stopped install or restore that goes on: the steps it did
         self.reached = set()                # the steps that started
         self.failed_at = None
+        self.canceled_at = None
         if confirm is not None:
             if finish or (restore is not None and restore[0] == "resume"):
                 self.done_before = set(range(1, self.step_of[first] + 1))
@@ -504,7 +576,7 @@ class UpdateDialog(QtWidgets.QDialog):
         title.setObjectName("appName")
         about = QtWidgets.QLabel(about if about is not None else
                                  words.package_text(package) if package is not None else
-                                 "TYT firmware %s, %s" % (tyt.version, words.RADIO_TYPE[tyt.variant])
+                                 "%s, %s" % (words.sentence(words.firmware_name(tyt)), words.RADIO_TYPE[tyt.variant])
                                  if tyt is not None else "")
         about.setObjectName("note")
         layout.addWidget(title)
@@ -575,6 +647,10 @@ class UpdateDialog(QtWidgets.QDialog):
         self.waited = 0
         self.setup_timer = QtCore.QTimer(self)
         self.setup_timer.timeout.connect(self.look_for_setup)
+        self.turn_on_timer = QtCore.QTimer(self)        # the radio was not turned on in this time
+        self.turn_on_timer.setSingleShot(True)
+        self.turn_on_timer.setInterval(words.CABLE_TURN_ON_SECONDS * 1000)
+        self.turn_on_timer.timeout.connect(self.not_turned_on)
 
         self.bar = QtWidgets.QProgressBar()
         self.bar.setRange(0, 1000)
@@ -588,12 +664,20 @@ class UpdateDialog(QtWidgets.QDialog):
         layout.addLayout(body, 1)
 
         # The buttons at the bottom right. At step 1: Cancel (the default, so Enter never
-        # starts the change), then the command. After it: Cancel while stopping is safe, then Close.
+        # starts the change), then the command. After it: Cancel in the stages that it can stop, then Close.
         buttons = QtWidgets.QHBoxLayout()
         buttons.addStretch(1)
         self.button = QtWidgets.QPushButton("Cancel")
         self.button.clicked.connect(self.reject)
+        place = self.button.sizePolicy()
+        place.setRetainSizeWhenHidden(True)     # the window does not move when Cancel goes away
+        self.button.setSizePolicy(place)
         buttons.addWidget(self.button)
+        self.proceed = QtWidgets.QPushButton(words.CABLE_CONTINUE)     # a radio on a cable, in the mode step
+        self.proceed.setAutoDefault(False)
+        self.proceed.setVisible(False)
+        self.proceed.clicked.connect(self.on_proceed)
+        buttons.addWidget(self.proceed)
         self.go = None
         if confirm is not None:
             self.button.setObjectName("primary")
@@ -605,6 +689,7 @@ class UpdateDialog(QtWidgets.QDialog):
             self.go.clicked.connect(self.on_go)
             buttons.addWidget(self.go)
         layout.addLayout(buttons)
+        self.setMinimumWidth(max(560, self.minimumSizeHint().width()))      # the text is not cut at the right
 
         if confirm is not None:
             self.show_confirm()
@@ -652,12 +737,16 @@ class UpdateDialog(QtWidgets.QDialog):
         self.bar.setVisible(True)
         self.begin()
 
+    def nap(self, seconds):
+        self.worker.nap(seconds)
+
     def begin(self):
-        self.worker = UpdateWorker(self.sequence, self.outcome_text)
+        self.worker = UpdateWorker(self.sequence, self.outcome_text, self.first)
         self.worker.stage.connect(self.on_stage)
         self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(self.on_done)
         self.worker.failed.connect(self.on_failed)
+        self.worker.canceled.connect(self.on_canceled)
         self.worker.finished.connect(self.on_finished)
         self.on_stage(self.first)
         self.worker.start()
@@ -672,6 +761,8 @@ class UpdateDialog(QtWidgets.QDialog):
         """(mark, colour, bold) of step n while step `at` is in progress."""
         if n == self.failed_at:
             return "✗", "RED", False
+        if n == self.canceled_at:
+            return "–", "DIM", False
         if n in self.done_before:
             return "✓", "GREEN", False
         if all_done or n < at:
@@ -695,27 +786,65 @@ class UpdateDialog(QtWidgets.QDialog):
         self.text.setStyleSheet("")
         self.text.setTextFormat(Qt.TextFormat.PlainText)
         ticket = getattr(self.worker, "ticket", None)
+        cable = self.cable_install or self.on_cable or getattr(ticket, "port", None) is not None    # on a programming cable
+        again = getattr(ticket, "not_in_mode", False)
         if self.stage_text:
             self.text.setText(self.stage_text(stage))
         elif self.restore:
-            self.text.setText(words.restore_tyt_stage_text(stage, self.fresh))
+            self.text.setText(words.restore_cable_stage_text(stage, self.maker, self.fresh, again) if self.on_cable
+                              else words.restore_tyt_stage_text(stage, self.fresh))
         else:
             self.text.setText(words.update_stage_text(
-                stage, recover=self.names is words.RECOVER_STEPS or self.install,
+                stage, recover=self.recover or self.install,
                 backup_folder=ticket.backup_folder if self.install and ticket is not None else None,
-                install=self.install))
+                install=self.install, cable=cable, again=again))
+        self.proceed.setText(words.CABLE_CONTINUE)
+        self.proceed.setVisible(cable and stage == "mode")
+        self.proceed.setEnabled(True)
         self.setup_row.setVisible(False)
         self.waited = 0
-        if stage == "mode" and self.parent() is not None:
+        if stage == "mode" and self.parent() is not None and not cable:
             self.setup_timer.start(1000)
         else:
             self.setup_timer.stop()
+        if stage == "turn_on" or cable and stage == "normal":
+            self.turn_on_timer.start()
+        else:
+            self.turn_on_timer.stop()
         waiting = stage in WAITS
         self.bar.setRange(0, 0 if waiting else 1000)        # a moving bar while the operator acts
-        self.bar_text.setText({"mode": "Waiting for the radio in Firmware Update mode...",
+        if not waiting:
+            self.bar.setValue(0)                            # not the full bar of the step before
+        self.bar_text.setText(words.CABLE_WAITING if cable and waiting else
+                              {"mode": "Waiting for the radio in Firmware Update mode...",
                                "normal": "Waiting for the radio in normal mode...",
                                "again": "Waiting for the radio in normal mode..."}.get(stage, ""))
-        self.button.setEnabled(waiting)
+        self.button.setVisible(bool(self.worker and self.worker.can_cancel() and not self.worker.cancel.is_set()))
+
+    def not_turned_on(self):
+        """The time is over. The steps still listen: a radio that is turned on now is found too."""
+        if self.current not in ("turn_on", "normal") or self.worker is None or self.worker.cancel.is_set():
+            return
+        self.text.setText(words.CABLE_NOT_TURNED_ON)
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        self.bar_text.setText("")
+        self.proceed.setText(words.CABLE_TRY_AGAIN)
+        self.proceed.setVisible(True)
+
+    def mode_is_on(self):
+        """Asked by the steps: was Continue clicked? One click counts one time: the mode step can come again."""
+        clicked = self.mode_started.is_set()
+        self.mode_started.clear()
+        return clicked
+
+    def on_proceed(self):
+        """Continue: the operator says that the radio is in Firmware Update mode."""
+        if self.current in ("turn_on", "normal"):       # Try Again
+            self.on_stage(self.current)
+            return
+        self.proceed.setEnabled(False)
+        self.mode_started.set()
 
     def look_for_setup(self):
         """Once a second while the steps wait. Not at once: a radio that is found starts the update."""
@@ -743,7 +872,17 @@ class UpdateDialog(QtWidgets.QDialog):
         self.text.setStyleSheet("color: %s;" % self.colours["RED"])
         self.text.setText(text)
 
+    def on_canceled(self, text):
+        self.canceled_at = self.step_of.get(self.current)
+        if self.canceled_at is not None:
+            self.show_steps(self.canceled_at)
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        self.text.setStyleSheet("")
+        self.text.setText(text)
+
     def on_finished(self):
+        self.proceed.setVisible(False)
+        self.turn_on_timer.stop()
         self.setup_timer.stop()
         self.setup_row.setVisible(False)
         self.worker.deleteLater()
@@ -753,13 +892,13 @@ class UpdateDialog(QtWidgets.QDialog):
         self.bar.setVisible(self.successful)
         self.bar_text.setText("")
         self.button.setText("Close")
-        self.button.setEnabled(True)
+        self.button.setVisible(True)
 
     def reject(self):
         """Cancel, Close, Esc and the window's close button all come here."""
         if self.worker is None:
             super().reject()
-        elif self.current in WAITS:
-            self.worker.cancel.set()            # the worker ends at its next look; then Close
-            self.button.setEnabled(False)
-        # In the other stages the radio is being read or written: no way out.
+        elif self.button.isVisibleTo(self):     # Cancel: the worker ends at its next look; then Close
+            self.worker.stop()
+            self.button.setVisible(False)
+        # No Cancel button: the radio is being written, no way out.

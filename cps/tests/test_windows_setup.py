@@ -3,6 +3,7 @@
 """Offline tests for Set Up This Computer (Windows). The calls to Windows are not tested here:
 only the sizes of the structures, and what the program says for each result."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import sys
 import unittest
 from ctypes import sizeof

@@ -3,6 +3,7 @@
 """Offline tests of the Radio Screen (ui/radio_screen.py): the drawing, and the copy of
 the layout values against the firmware's note. No Qt, no radio."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from s6cps.devices import radio_fonts, radio_layout                       # noqa: E402
 from s6cps.ui import radio_screen as rs                                   # noqa: E402
 
-NOTE = Path(__file__).resolve().parents[2] / "uv390" / "notes" / "SCREEN-LAYOUT.md"
 ZONES = {"zones": [{"number": 1, "name": "Zone 1", "channels": [1, 2, 3, 4, 5]}]}
 
 
@@ -28,13 +28,6 @@ def at(px, x, y):
 
 
 class Layout(unittest.TestCase):
-    def test_copy_matches_the_firmware_note(self):
-        """The copied layout values are the note's, when the firmware tree is beside the CPS."""
-        if not NOTE.exists():
-            self.skipTest("the firmware notes are not beside the CPS")
-        block = NOTE.read_text(encoding="utf-8").split("```layout-values\n")[1].split("```")[0]
-        self.assertEqual(radio_layout.parse(block), radio_layout.LAYOUT)
-
     def test_values(self):
         self.assertEqual(radio_layout.LAYOUT["DISPLAY"], (160, 128))
         self.assertEqual(radio_layout.LAYOUT["TYT_VIOLET"], (0xC040FF, 0xB00040))
@@ -75,10 +68,17 @@ class Drawing(unittest.TestCase):
         self.assertEqual(rs.mode_of(rs.form.as_channel(entry(mode="DMR", encryption="clear"))), ("DMR", "BLUE"))
         self.assertEqual(rs.mode_of(rs.form.as_channel(entry(mode="DMR"))), ("DMR", "BLUE"))    # encrypted: DMR
         self.assertEqual(rs.mode_of(rs.form.as_channel(entry(mode="FM", encryption=None))), ("FM", "GREEN"))
-        self.assertEqual({rs.mode_of(rs.form.as_channel(entry(mode=m)))[0] for m in ("FM", "DMR", "SPDR")},
+        self.assertEqual({rs.mode_of(rs.form.as_channel(entry(mode=m, spdr_rate=rate)))[0]
+                          for m, rate in (("FM", None), ("DMR", None), ("SPDR", 2), ("SPDR", 4))},
                          set(rs.L["BADGES"]))                              # exactly the note's badges, no KEY?
         self.assertNotIn("KEY?", rs.L["BADGES"])
         self.assertEqual(rs.L["VFO_KEY_Y"], 37)
+
+    def test_spdr_at_3200(self):
+        self.assertEqual(rs.mode_of(rs.form.as_channel(entry(spdr_rate=4))), ("SPDR+", "VIOLET"))
+        for rate in (1, 2, 3, None):
+            self.assertEqual(rs.mode_of(rs.form.as_channel(entry(spdr_rate=rate))), ("SPDR", "VIOLET"))
+        self.assertNotEqual(rs.draw(entry(spdr_rate=4), ZONES), rs.draw(entry(spdr_rate=2), ZONES))
 
     def test_no_red_for_a_key(self):
         k = rs.colours(False)

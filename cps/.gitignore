@@ -9,6 +9,7 @@ dist/
 *.dec
 *.img
 *.bin
+!/s6cps/data/helper/hrc7000-helper.bin
 *.rdt
 backups/
 keys/

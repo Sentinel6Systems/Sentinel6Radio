@@ -7,7 +7,8 @@ that fails:
 
  1. exactly one radio, on our firmware, in normal mode
  2. it is the radio the caller expects (by its fingerprint), it is remembered
-    with its type, the firmware on it is a release on record and of that type
+    with its type, the firmware on it is Sentinel6 firmware of that type, and the radio has a
+    memory layout that this program knows
  3. the radio is read. A Restore takes a backup: read twice, compared and
     saved. A Write of the Template (keep_backup=False) reads one time and
     saves nothing
@@ -19,7 +20,8 @@ that fails:
     block that will be written is read a second time and compared, because
     the unchanged bytes of such a block are written back as they were read
  6. each block is read back and compared
- 7. the radio is restarted, identified again, and read once more
+ 7. the radio is restarted, identified again, and read once more (a radio on a cable: the blocks
+    that were written)
 
 Without write=True the gate stops after step 5 and reports what it would do.
 
@@ -32,7 +34,7 @@ import struct
 import time
 from dataclasses import dataclass, field
 
-from . import backup, model, oglink, paths, roster, usbscan
+from . import backup, model, oglink, paths, roster, steptime, usbscan
 
 BLOCK = 4096
 WRITE_CHECK_LOG_MAX = 256 * 1024    # bytes: write-check.log starts again when it is larger
@@ -71,6 +73,8 @@ class Rules:
     identify: object = None         # identify(link) -> Identity
     radio_time: object = None       # radio_time(link) -> the radio's clock in UTC seconds, None if it cannot say
     kind: str = model.OUR_FIRMWARE  # how the radio is connected; model.CABLE: its port stays while it restarts
+    marks: tuple = ()               # the marks of the memory layouts that this program knows (Identity.settings_layout)
+    verify_written_only: bool = False   # after the reset only the written blocks are read, not all of the memory
 
 
 @dataclass
@@ -87,18 +91,13 @@ class Report:
     warnings: list = field(default_factory=list)        # what the caller found about the data it wrote
     extra: object = None                                # (address, 4 KB, name): the block outside the codeplug
     extra_written: bool = None                          # True: written and read back; False: the radio refused it
+    # The radio is out of service from the start of a session until its end. True: the operation
+    # stopped and the end could not be sent, so the radio waits until it is turned off and on.
+    out_of_service: bool = False
 
 
 class _WriteLink(oglink.OgLink):
     """The read-only link plus the three things a write needs."""
-
-    def _send(self, request, what):
-        try:
-            self.s.reset_input_buffer()
-            self.s.write(request)
-            self.s.flush()
-        except Exception as e:
-            raise oglink.LinkError("Unable to send to the radio (%s): %s" % (what, e))
 
     def _write_step(self, step, body, what):
         self._send(b"X" + bytes([step]) + body, what)
@@ -108,10 +107,14 @@ class _WriteLink(oglink.OgLink):
         if reply != b"X" or self._need(1, what) != bytes([step]):
             raise oglink.LinkError("The radio sent an incorrect reply (%s)." % what)
 
-    def show_busy_screen(self):
-        """The radio shows its programming screen and stops its own activity."""
-        self._send(b"C\x00", "programming screen")
-        self._need(1, "programming screen")
+    # True: this session writes. Its end is the restart, which makes the radio read its codeplug again.
+    writes = False
+
+    def end_session(self):
+        if self.session and self.writes:
+            self.restart()
+        else:
+            super().end_session()
 
     def write_block(self, address, data):
         """Replace one 4 KB block: the radio loads it, takes the new bytes,
@@ -156,13 +159,12 @@ class _WriteLink(oglink.OgLink):
         `answer` False: a wiped radio that got its codeplug cleans its memory
         and restarts at this command, and it possibly sends no answer first."""
         self._send(b"C\x06\x01", "reset")
-        if answer:
-            self._need(1, "restart")
-            return
         try:
             self._need(1, "restart")
         except oglink.LinkError:
-            pass
+            if answer:
+                raise
+        self.session = self.writes = False
 
 
 def blocks_that_differ(a, b):
@@ -219,7 +221,9 @@ def _set_clock(link, rules, clock, pause):
     return CLOCK_SET if abs(shown - seconds) <= CLOCK_TOLERANCE else CLOCK_DIFFERENT
 
 
-def check_identity(ident, expect_unit):
+
+
+def check_identity(ident, expect_unit, marks, on_cable=False):
     """Step 2. Raises GateError with a plain reason."""
     if ident.problems:
         raise GateError(ident.problems[0])
@@ -227,21 +231,23 @@ def check_identity(ident, expect_unit):
         raise GateError("Unable to read the factory data of this radio. The radio cannot be "
                         "identified. No data was written to the radio.")
     if expect_unit and ident.unit != expect_unit:
-        raise GateError("This radio is not the radio that you selected. Radio ID %s is connected now. "
-                        "No data was written to the radio." % ident.radio_id)
+        now = "" if ident.radio_id is None else "Radio ID %s is connected now. " % ident.radio_id
+        raise GateError("This radio is not the radio that you selected. %sNo data was written to the radio." % now)
     if not ident.in_roster:
         raise GateError("This radio has no Radio Profile. Save the Radio Profile first. "
                         "No data was written to the radio.")
     if not ident.radio_type or ident.variants_agree is not True:
         raise GateError("The Firmware Type of this radio is not known. No data was written to the radio.")
-    if not ident.firmware_confirmed:
-        raise GateError("The firmware in this radio is not a recognized release. "
-                        "No data was written to the radio.")
+    # A radio with no codeplug: a UV390 made its settings at its first start, and they have the mark. A wiped one is
+    # not read (None), and a radio on a cable can still have the data of its maker there: looked at after the reset.
+    looked_at = not ident.locked or (not on_cable and ident.settings_layout is not None)
+    if looked_at and ident.settings_layout not in marks:
+        raise GateError(model.DIFFERENT_LAYOUT)
 
 
 def run(operation, rules, radios, expect_unit=None, write=False, progress=None, backups_root=None,
         scan=usbscan.scan, open_link=_open, wait_for_restart=_wait_for_restart, lock=None, keep_backup=True,
-        clock=None, pause=time.sleep, check=None, stage=None, extra=None):
+        clock=None, pause=time.sleep, check=None, stage=None, extra=None, no_radio_id_ok=False):
     """Run one change through the gate. `operation(before) -> wanted` works on
     the bytes of the backup just taken and returns bytes of the same length.
     Returns a Report; raises GateError (carrying the report so far).
@@ -258,6 +264,8 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
     `stage(name)`: told when each step starts, for the step list of the Write
     window: "check", "read", "compare", "write", "reset", "verify", "clock".
 
+    `no_radio_id_ok`: a cable radio that has a codeplug but no Radio ID is not refused here; `check` must
+    refuse it if this change does not give it one.
     `extra(link, identity)`: one 4 KB block outside the codeplug to send with this change
     (the magnetic model, firmware 1.3.56), as (address, data, name), or None. It is asked
     after step 5 and never for a wiped radio. It is written after the codeplug's blocks and
@@ -265,8 +273,14 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
     the block never stops a Write."""
     report = Report()
 
+    current = []                        # [step, its start]: the log of the times, for a radio on a cable
+
     def step(name):
-        if stage:
+        if rules.kind == model.CABLE:
+            if current:
+                steptime.note("step: " + current[0], time.monotonic() - current[1])
+            current[:] = [name, time.monotonic()] if name else []
+        if stage and name:
             stage(name)
 
     def say(done, total, text):
@@ -287,14 +301,21 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
         step("check")
         device = _one_radio(scan(), rules.kind)
         link = open_link(device.port)
-        restarted = False
         try:
             # 2. the right radio, of a known type, on known firmware
-            ident = report.identity = roster.check(rules.identify(link), radios)
-            check_identity(ident, expect_unit)
+            def known(found):
+                """The radio with the checks that all changes have. Raises GateError."""
+                report.identity = roster.check(found, radios)
+                if no_radio_id_ok and found.no_radio_id:        # the caller's `check` decides about it
+                    found.problems = [p for p in found.problems if p != found.no_radio_id]
+                check_identity(found, expect_unit, rules.marks, rules.kind == model.CABLE)
+                return found
+
+            ident = known(rules.identify(link))
             reason = check(ident) if check else None
             if reason:
                 fail(reason)
+            link.start_session()                # from here the radio is out of service, until link.close()
 
             # A wiped radio reads as empty: no backup of it, and every block of the new data is sent.
             # What is not sent in this session is empty after the reset.
@@ -360,7 +381,7 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
 
             def note_difference(at, got):
                 """A block that did not read back as it was sent: which bytes differ, in the
-                file write-check.log of the program's folder (B, 2026-12-15). The file gets
+                file write-check.log of the program's folder. The file gets
                 addresses and counts only, no bytes of the radio: a block can hold keys, the
                 Radio ID or a boot password."""
                 sent = wanted[at:at + BLOCK]
@@ -392,7 +413,7 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
 
             # 6. write each block and read it back
             step("write")
-            link.show_busy_screen()
+            link.writes = True                  # from here the end is the restart, also after a stop
             report.writing_started = True
             total = len(report.to_write)
             for n, at in enumerate(report.to_write):
@@ -417,16 +438,11 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
             step("reset")
             say(total, total, "Resetting radio")
             link.restart(answer=not locked)
-            restarted = True
             if rules.kind == model.CABLE:       # the port shows nothing of the restart: the radio is asked
                 link.wait_after_restart(pause, *([WIPED_CABLE_TRIES] if locked else []))
         finally:
-            if report.writing_started and not restarted:    # stopped part-way: the radio leaves its
-                try:                                        # programming screen, as after Write Keys
-                    link.restart()
-                except Exception:
-                    pass
-            link.close()
+            link.close()                        # stopped part-way: this ends the session
+            report.out_of_service = link.session
 
         # 7. restart, identify again, read once more
         if rules.kind == model.CABLE:
@@ -455,11 +471,20 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
                 fail("After the reset, a different radio answered. Make sure that the correct radio is connected.")
             if locked and getattr(again, "locked", False):
                 fail(model.NOT_ACCEPTED)
+            if locked and rules.marks and again.settings_layout not in rules.marks:
+                fail(model.DIFFERENT_LAYOUT_WRITTEN)
+            link.start_session()
             step("verify")
-            after = bytearray()
-            while len(after) < len(wanted):
-                after += link.read(oglink.AREA_FLASH, len(after), min(oglink.CHUNK, len(wanted) - len(after)))
-                say(len(after), len(wanted), "Verifying radio")
+            if rules.verify_written_only:       # each of them was read back right after it was written too
+                after = bytearray(wanted)
+                for n, at in enumerate(report.written, 1):
+                    after[at:at + BLOCK] = link.read(oglink.AREA_FLASH, at, BLOCK)
+                    say(n, len(report.written), "Verifying radio")
+            else:
+                after = bytearray()
+                while len(after) < len(wanted):
+                    after += link.read(oglink.AREA_FLASH, len(after), min(oglink.CHUNK, len(wanted) - len(after)))
+                    say(len(after), len(wanted), "Verifying radio")
             # The bytes that the radio kept for itself are not compared: the firmware can set
             # them at its start (a VFO out of band).
             for start, end in kept:
@@ -483,6 +508,7 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
                 report.clock = _set_clock(link, rules, clock, pause)
         finally:
             link.close()
+            report.out_of_service = link.session
         return report
     except GateError as e:
         if e.report is None:            # from the wait for the restart: the caller must know what was written
@@ -493,7 +519,11 @@ def run(operation, rules, radios, expect_unit=None, write=False, progress=None, 
                                   else " No data was written to the radio."), report)
     except backup.BackupError as e:
         raise GateError(str(e), report)
+    except Exception as e:              # a stop of the caller's `operation`: it must know the condition of the radio
+        e.report = report
+        raise
     finally:
+        step(None)
         usbscan.CHOICE.held = held
         if lock:
             lock.release()

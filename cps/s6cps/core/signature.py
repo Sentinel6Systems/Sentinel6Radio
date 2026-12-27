@@ -9,11 +9,15 @@ each package on its own computer.
 What is signed: PURPOSE, then the bytes of manifest.json exactly as they are in the package.
 The manifest has the SHA-256 of the complete firmware, and core/package.py compares the
 firmware with it, so the signature covers the firmware too.
+
+The program itself is signed in the same way, with its own purpose text (core/cps_update.py): the
+signature of a firmware is never the signature of a program.
 """
 
 import hashlib
 
 PURPOSE = b"Sentinel6 update package\x00"
+PROGRAM = b"Sentinel6 CPS program\x00"
 PUBLIC_KEY = "0acff80013846ec8489d57502fc20542f20722fc4597dc6056fd7fa54bf0b44a"  # of Sentinel6 Systems
 
 P = 2 ** 255 - 19
@@ -75,3 +79,8 @@ def verify(public_key, message, signature):
 def package_ok(manifest, signature):
     """True if Sentinel6 Systems signed the package with this manifest.json (bytes)."""
     return bool(PUBLIC_KEY) and verify(bytes.fromhex(PUBLIC_KEY), PURPOSE + manifest, signature or b"")
+
+
+def program_ok(statement, signature):
+    """True if Sentinel6 Systems signed this statement (bytes) about a file of Sentinel6 CPS."""
+    return bool(PUBLIC_KEY) and verify(bytes.fromhex(PUBLIC_KEY), PROGRAM + statement, signature or b"")

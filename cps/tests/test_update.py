@@ -3,6 +3,7 @@
 """Offline tests for Phase 4: the update package, the sender for Firmware
 Update mode, and the guided update. No radio, no USB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import json
 import os
 import stat
@@ -88,7 +89,7 @@ class PackageFile(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "s6-1.0.1-5w.s6fw"
-        package.make(self.path, FIRMWARE, "1.0.1", "5w", "5f593b2", NEW, sign=signing.sign)
+        package.make(self.path, FIRMWARE, "1.0.1", "5w", "S6-1.0.1", NEW, sign=signing.sign)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -98,7 +99,6 @@ class PackageFile(unittest.TestCase):
         self.assertEqual(pkg.data, FIRMWARE)
         self.assertEqual(pkg.text, "Sentinel6 firmware 1.0.1, UV390 5W")
         self.assertEqual(words.package_text(pkg), "Sentinel6 firmware 1.0.1, UV390 5W (20 December 2026, 10:15:00)")
-        self.assertEqual(pkg.build_entry()["built"], NEW)
 
     def test_a_changed_package_is_refused(self):
         with zipfile.ZipFile(self.path) as z:
@@ -170,8 +170,7 @@ class Bench(unittest.TestCase):
         self.stages = []
         root = Path(self.tmp.name)
         self.root = root / "backups"
-        self.learned = root / "firmware-releases.json"
-        package.make(root / "new.s6fw", FIRMWARE, "1.0.1", "5w", "5f593b2", NEW, sign=signing.sign)
+        package.make(root / "new.s6fw", FIRMWARE, "1.0.1", "5w", "S6-1.0.1", NEW, sign=signing.sign)
         self.package = package.load(root / "new.s6fw")
         self.radio = FakeRadio(image_with_leftovers(), built=OLD)
         self.loader = Loader()
@@ -189,6 +188,12 @@ class Bench(unittest.TestCase):
         return model.ScanResult(devices=[model.Detected(model.TYT_DOWNLOAD, "bus 1 port 2", 0x0483, 0xDF11,
                                                         usb_port=socket)])
 
+    def only_reads(self):
+        """Nothing was written, and there was a session with its end."""
+        sent = [r for r in self.radio.requests if r[0] != "R" and r not in (("C", 0xC0), ("C", 7))]
+        self.assertEqual(sent, [("C", 0), ("C", 5)] * max(1, len(sent) // 2))
+        self.assertFalse(self.radio.busy_screen)
+
     def open_link(self, port):
         return oglink.OgLink(port, connection=FakeSerial(self.radio))
 
@@ -197,16 +202,12 @@ class Bench(unittest.TestCase):
                               backups_root=self.root, scan=self.normal, open_link=self.open_link)
 
     def confirm(self, ticket):
-        builds = lambda: tyt_og.load_builds(learned=self.learned) + [ticket.package.build_entry()]
-        rules = self.rules
-        rules.identify = lambda link: tyt_og.identify(link, builds())
-        return update.confirm(ticket, self.radios, rules, scan=self.normal, open_link=self.open_link,
-                              learn=lambda entry: tyt_og.learn_build(entry, self.learned))
+        return update.confirm(ticket, self.radios, self.rules, scan=self.normal, open_link=self.open_link)
 
     def stage(self, name, ticket):
         self.stages.append(name)
         if name == "normal":
-            self.radio.info = FakeRadio(b"", built=NEW).info                  # the radio starts the new firmware
+            self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info                  # the radio starts the new firmware
 
 
 class OemRadio:
@@ -509,13 +510,13 @@ class Guided(Bench):
         ticket = self.prepare()
         self.assertEqual((ticket.backup_folder, ticket.recover), (None, False))     # nothing to back up
         self.assertEqual(len(ticket.before), self.rules.size)
-        self.assertEqual([r for r in self.radio.requests if r[0] != "R"], [])
+        self.only_reads()
 
     def test_the_whole_update(self):
         ticket = self.prepare()
         self.assertEqual((ticket.usb_port, ticket.identity.label), (SOCKET, "A"))
         self.assertTrue((ticket.backup_folder / "flash-first-1mb.bin").exists())
-        self.assertEqual([r for r in self.radio.requests if r[0] != "R"], [])     # step 1 only reads
+        self.only_reads()     # step 1 only reads
 
         self.assertIsNone(update.find(ticket, self.normal()))                     # not in Firmware Update mode yet
         self.assertIsNotNone(update.find(ticket, self.update_mode()))
@@ -523,7 +524,7 @@ class Guided(Bench):
         update.send(ticket, open_update_link=lambda socket: FakeUpdateLink(self.loader), **NO_WAIT)
         self.assertEqual(self.loader.firmware(len(FIRMWARE)), FIRMWARE)
 
-        self.radio.info = FakeRadio(b"", built=NEW).info                          # the radio starts the new firmware
+        self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info                          # the radio starts the new firmware
         outcome = self.confirm(ticket)
         self.assertEqual(outcome.identity.firmware_version, "1.0.1")
         self.assertEqual(outcome.changed, [])
@@ -574,31 +575,27 @@ class Guided(Bench):
         with self.assertRaises(update.UpdateError) as e:
             self.confirm(ticket)
         self.assertIn("does not report the firmware of the update package", str(e.exception))
-        self.assertFalse(self.learned.exists())                                   # not a known release
 
-    def test_a_release_is_learned_only_after_the_check(self):
-        ticket = self.prepare()
-        self.radio.info = FakeRadio(b"", built=NEW).info
-        good = self.radio.registers
-        self.radio.registers = bytes(767) + b"\x07"                               # a different radio
-        with self.assertRaises(update.UpdateError):
-            self.confirm(ticket)
-        self.assertFalse(self.learned.exists())
-        self.radio.registers = good
-        self.confirm(ticket)
-        self.assertEqual(json.loads(self.learned.read_text())["builds"], [ticket.package.build_entry()])
+    def test_each_sentinel6_firmware_can_be_updated(self):
+        for revision, mark in (("S6-1.5.2-TEST9", 0x4781), ("S6-1.6.0", 0x4781), ("S6-1.6.0", 0x4782)):
+            self.radio.info = FakeRadio(b"", built="20270101000000", revision=revision).info
+            self.radio.flash[0x604B:0x604F] = mark.to_bytes(4, "little")
+            ticket = self.prepare()
+            self.assertIn("version %s, UV390 5W" % revision[3:], words.update_question(ticket.identity, self.package)[1])
+            self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info
+            self.assertEqual(self.confirm(ticket).identity.firmware_version, "1.0.1")
 
     def test_a_different_radio_after_the_update(self):
         ticket = self.prepare()
         self.radio.registers = bytes(767) + b"\x07"
-        self.radio.info = FakeRadio(b"", built=NEW).info
+        self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info
         with self.assertRaises(update.UpdateError) as e:
             self.confirm(ticket)
         self.assertIn("is not radio 1102", str(e.exception))
 
     def test_a_codeplug_that_the_update_changed(self):
         ticket = self.prepare()
-        self.radio.info = FakeRadio(b"", built=NEW).info
+        self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info
         self.radio.flash[0x6000] ^= 0xFF                                          # the new firmware reset a setting
         outcome = self.confirm(ticket)
         self.assertEqual(outcome.changed, [0x6000])
@@ -632,6 +629,25 @@ class WholeSequence(Bench):
             self.run_update(canceled=lambda: True)
         self.assertEqual(str(e.exception), "Update canceled. No data was written to the radio.")
         self.assertEqual((self.loader.erased, self.loader.memory), ([], {}))
+
+    def test_cancel_during_the_backup(self):
+        """The stop comes out of the progress: no backup, no firmware, and the session of the radio has its end."""
+        ends, normal = [], self.open_link
+
+        def open_link(port):
+            link = normal(port)
+            close = link.close
+            link.close = lambda: (close(), ends.append(link.session))
+            return link
+
+        def progress(done, total, text):
+            if done:
+                raise oglink.Canceled("Canceled.")
+        with self.assertRaises(oglink.Canceled) as e:
+            self.run_update(progress=progress, prepare=dict(radios=self.radios, backups_root=self.root,
+                                                            scan=self.normal, open_link=open_link))
+        self.assertEqual((str(e.exception), ends), ("Canceled.", [False]))
+        self.assertEqual((self.stages, self.loader.erased, backup.find(root=self.root)), (["backup"], [], []))
 
     def test_a_radio_that_does_not_go_to_firmware_update_mode(self):
         with self.assertRaises(actions.ActionError) as e:
@@ -733,7 +749,7 @@ class Recover(Bench):
         ticket, outcome = self.recover()
         self.assertEqual(tuple(self.stages), actions.RECOVER_STAGES)
         self.assertEqual(self.loader.firmware(len(FIRMWARE)), FIRMWARE)
-        self.assertEqual([r for r in self.radio.requests if r[0] != "R"], [])     # the radio is only read
+        self.only_reads()     # the radio is only read
         self.assertFalse(outcome.compared)
         self.assertEqual(words.update_outcome(ticket, outcome), [
             "Recover successful and verified. Radio 1102 (A) has Sentinel6 firmware 1.0.1, UV390 5W.",

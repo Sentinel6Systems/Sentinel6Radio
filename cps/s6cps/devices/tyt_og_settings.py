@@ -35,8 +35,7 @@ GROUPS = ("Display", "Sound", "Transmit and Receive", "Scan", "Time and Location
           "Buttons and Keypad")
 # A long group is divided into parts, each with a frame and a heading in the window.
 PARTS = {"Display": (
-    ("Screen", ("classic_screen", "large_text", "screen_inverted", "display_mode", "auto_night", "welcome_1",
-                "welcome_2")),
+    ("Screen", ("large_text", "screen_inverted", "display_mode", "welcome_1", "welcome_2")),
     ("Backlight", ("backlight_mode", "backlight_timeout", "brightness_day", "brightness_night", "brightness_min")),
     ("Indicators and Calls", ("volume_indicator", "volume_color", "leds", "contact_order", "last_talker_time")))}
 NEEDS = {"volume_color": "volume_indicator"}        # a setting with no effect while the other one is off: dimmed
@@ -46,13 +45,16 @@ NEEDS = {"volume_color": "volume_indicator"}        # a setting with no effect w
 # A byte that is not a valid value (0xFF in a codeplug that was never written) is the standard of its press.
 ADDR_BUTTONS = 0x7560
 _PRESS = [(0, "Unassigned"), (2, "Scan On/Off"), (3, "Talkaround On/Off"), (4, "Keypad Lock"), (5, "Display Mode"),
-          (7, "GPS On/Off"), (8, "VFO/Channel Mode")]
+          (7, "GPS On/Off"), (8, "VFO/Channel Mode"),
+          (9, "Backlight")]     # firmware before UV390 1.5.2 reads 9 as the standard of the press
 PRESS_RESERVED = 6                                      # was VOX On/Off: the radio does nothing, as Unassigned
 _LONG = [_PRESS[0], (1, "Monitor")] + _PRESS[1:]       # Monitor: only a Long Press of a side button
-_KNOB = [(0, "Unassigned"), (1, "Zone"), (2, "TX Power"), (3, "Talkgroup")]
-_UPDOWN_SHORT = [(0, "Unassigned"), (1, "Zone Up/Down"), (2, "Talkgroup / Squelch")]
+_KNOB = [(0, "Unassigned"), (1, "Zone"), (2, "TX Power")]
+KNOB_REMOVED = 3                                        # was Talkgroup: Unassigned now (rule C3c)
+_UPDOWN_SHORT = [(0, "Unassigned"), (1, "Zone Up/Down")]
+UPDOWN_REMOVED = 2                                      # was Talkgroup / Squelch: reads as the standard, Zone Up/Down
 _UPDOWN_LONG = [(0, "Unassigned"), (1, "Squelch Up/Down")]           # repeats while the key is held
-BUTTON_STANDARD = {"sb1_short": 2, "sb1_long": 0, "sb2_short": 0, "sb2_long": 1, "sb1_knob": 2, "sb2_knob": 3,
+BUTTON_STANDARD = {"sb1_short": 2, "sb1_long": 0, "sb2_short": 0, "sb2_long": 1, "sb1_knob": 2, "sb2_knob": 0,
                    "star_long": 4, "hash_long": 0, "updown_short": 1, "updown_long": 1}
 ADDR_TALK_PERMIT_DELAY = 0x756A
 _DELAYS = [(0, "0 ms"), (1, "250 ms"), (2, "500 ms"), (3, "750 ms"), (4, "1 s"), (5, "1.5 s")]
@@ -65,16 +67,12 @@ def _seconds(low, high, step=1):
     return [(v, "%d s" % v) for v in range(low, high + 1, step)]
 
 
-def _time_zones():
-    out = []
-    for v in range(64 - 48, 64 + 56 + 1):
-        minutes = abs(v - 64) * 15
-        out.append((v, "UTC%s%02d:%02d" % ("-" if v < 64 else "+", minutes // 60, minutes % 60)))
-    return out
+SCAN_STEPS = range(2, 16)       # 90 to 480 ms; any other byte, also the old 6 to 60 ms, is Standard; a Write puts the 0 in the radio
 
 
 def _scan_steps():
-    return [(v, "%d ms" % (30 * (v + 1))) for v in range(16)] + [(16, "20 ms"), (17, "15 ms"), (18, "10 ms"), (19, "6 ms")]
+    """Standard: the radio's own time, 75 or 100 ms. A shorter value does nothing, so it is not offered."""
+    return [(0, "Standard")] + [(v, "%d ms" % (30 * (v + 1))) for v in SCAN_STEPS]
 
 
 def _percent(low):
@@ -102,17 +100,18 @@ def _named(*names):
 #   "choice": one byte; a value that is not one of the choices reads as the first choice, as
 #             the radio reads it. The byte is written only if what the radio reads changes.
 FIELDS = (
-    ("display_mode", "Display", "Display Mode", "mode", None, _named("Automatic", "Day", "Night")),
-    ("auto_night", "Display", "Auto Night Display", "bit", 15, None),
+    # Option bit 15 (was Auto Night Display) is not used from firmware 1.5.1: the CPS leaves it as it is.
+    ("display_mode", "Display", "Display Mode", "mode", None, [(1, "Day"), (2, "Night")]),
     ("brightness_day", "Display", "Day Brightness", "signed", 78, _percent(1)),
     ("brightness_night", "Display", "Night Brightness", "signed", 79, _percent(1)),
     ("brightness_min", "Display", "Timeout Brightness", "signed", 80, _percent(0)),
-    ("backlight_mode", "Display", "Backlight Mode", "byte", 75, _named("Auto", "Squelch", "Manual", "Buttons", "None")),
+    ("backlight_mode", "Display", "Backlight Mode", "byte", 75, [(0, "Auto"), (3, "Buttons"), (4, "None")]),
+    # Squelch (1) and Manual (2) are gone: see settings_of()
     ("backlight_timeout", "Display", "Backlight Timeout", "byte", 76,
      [(0, "No timeout")] + _seconds(5, 120, 5)),
     ("screen_inverted", "Display", "Screen", "bit", 0, [(False, "Normal"), (True, "Inverted")]),
     ("large_text", "Display", "Text Size", "bit", 28, [(False, "1"), (True, "2")]),
-    ("classic_screen", "Display", "Main Screen", "bit", 20, [(False, "New"), (True, "Classic")]),
+    # Option bit 20 (was Main Screen, New or Classic) is not read by the firmware: the CPS leaves it as it is.
     # Firmware 1.3.23: Off or TS only. The radio reads 2 as Off and 3 as TS: the low bit.
     ("volume_indicator", "Display", "Volume Indicator", "clear", 10, None),
     ("volume_color", "Display", "Volume Indicator Color", "clear", 22, None),
@@ -157,12 +156,11 @@ FIELDS = (
     ("scan_step", "Scan", "Scan Dwell Time", "byte", 88, _scan_steps()),
     ("scan_on_boot", "Scan", "Scan at Power-On", "bit", 7, None),
 
-    ("header_time", "Time and Location", "Time in Header", "bit", 26, None),
-    ("time_zone", "Time and Location", "Time Zone", "part", (12, 0x7F), _time_zones()),
-    ("local_time", "Time and Location", "Local Time", "part", (12, 0x80), [(0, "Off"), (0x80, "On")]),
+    # No clock on the radio's screen: Time in Header (option bit 26), Time Zone and Local Time (byte 12)
+    # are gone. The CPS leaves them as they are.
     ("gps", "Time and Location", "GPS", "part", (111, 0x0F), _named("Not Detected", "Off", "On", "On, NMEA Output")),
     ("units", "Time and Location", "Units", "bit", 8, [(False, "Feet, mph"), (True, "Meters, km/h")]),
-    # Firmware 1.3.56 (CPS-CONTRACT): byte 83 (was txFreqLimited) and byte 82
+    # Firmware 1.3.56: byte 83 (was txFreqLimited) and byte 82
     # (was extendedInfosOnScreen), neither read by the firmware before. Bearing is shown in the
     # order True / Magnetic / Grid; the radio's numbers are 0 True, 1 Grid, 2 Magnetic.
     ("coordinate_format", "Time and Location", "Coordinate Format", "choice", 83, _named("Decimal Degrees", "MGRS", "UTM", "DMS")),
@@ -173,8 +171,8 @@ FIELDS = (
     ("auto_power_off", "Power and Battery", "Auto Power Off", "byte", 106,
      [(0, "Off")] + [(v, "%.1f h" % (v / 2)) for v in range(1, 25)]),
     ("apo_with_rf", "Power and Battery", "Auto Power Off, RX Resets Time", "bit", 13, None),
-    # Firmware 1.3.9: 4 levels. The radio makes a 3 or a 5 the level below it at its next start.
-    ("eco_level", "Power and Battery", "Battery Saver Level", "byte", 105, [(0, "Off"), (1, "Low"), (2, "Med"), (4, "High")]),
+    # Off or On. The radio reads each value other than 0 as On: see settings_of().
+    ("eco_level", "Power and Battery", "Batt Saver", "byte", 105, [(0, "Off"), (1, "On")]),
     ("voltage_offset", "Power and Battery", "Battery Voltage Correction", "part", (101, 0x0F),
      [(v, "%+.1f V" % ((v - 5) / 10)) for v in range(11)]),
     ("temperature_offset", "Power and Battery", "Temperature Correction", "signed", 100,
@@ -203,38 +201,57 @@ NAMES = tuple(f[0] for f in FIELDS)
 # The settings that a Radio Type does not use. The window
 # does not show them, and a Write leaves their bytes as the radio has them, so a codeplug can go
 # from one Radio Type to the other and back.
-_DM32_NO_EFFECT = (
+_NO_EFFECT = ("last_talker_time", "large_text")     # on no radio: the firmware does nothing with them
+_DM32_NO_EFFECT = _NO_EFFECT + (
     "temperature_offset",       # no temperature sensor is known
-    "rx_agc",                   # not known if this radio has it
-    "timeout_beep",             # the radio plays no tone while it transmits; an early bench test can change this
+    "mic_gain_fm",
+    "volume_indicator", "volume_color",     # no volume bar
 )
-# Not shown until the firmware's answer is known.
-_DM32_OPEN = ("screen_inverted", "apo_with_rf", "classic_screen", "large_text", "local_time", "dmr_position",
-              "filter_time", "gps")
 NOT_USED = {
-    "dm32": frozenset(_DM32_NO_EFFECT + _DM32_OPEN),
+    "5w": frozenset(_NO_EFFECT),
+    "10w": frozenset(_NO_EFFECT),
+    "dm32": frozenset(_DM32_NO_EFFECT),
     "db25": frozenset(NAMES),   # its firmware does not read the settings record yet
 }
 
 
-def used(name, variant):
-    """True: a radio of this Radio Type ("5w", "dm32", ...) uses this setting."""
-    return name not in NOT_USED.get(variant, ())
+# A radio with no GPS receiver does not use these. Not here: Coordinate Format and Units, because such a
+# radio still shows the position of a caller.
+GPS_ON, GPS_NMEA = 2, 3
+GPS_ONLY = frozenset(("gps", "bearing", "dmr_position"))
 
 
-def for_radio(settings, variant):
-    """The settings without those that this Radio Type does not use; None if none are left."""
-    if settings is None or variant not in NOT_USED:
+def used(name, variant, gps=None):
+    """True: a radio of this Radio Type ("5w", "dm32", ...) uses this setting. `gps`: model.Identity.gps;
+    only a clear "none" (False) counts."""
+    return name not in NOT_USED.get(variant, ()) and not (gps is False and name in GPS_ONLY)
+
+
+def choices(field, variant):
+    """The values that the window offers for this Radio Type. A DM32 has no USB: no NMEA output."""
+    return [v for v in allowed(field) if not (field[0] == "gps" and variant == "dm32" and v == GPS_NMEA)]
+
+
+def shown(name, value, variant):
+    """The value that the window shows. The codeplug keeps its own value until the user changes it."""
+    return GPS_ON if name == "gps" and variant == "dm32" and value == GPS_NMEA else value
+
+
+def hint(name, variant):
+    return "The GPS receiver." if name == "gps" and variant == "dm32" else HINTS[name]
+
+
+def for_radio(settings, variant, gps=None):
+    """The settings without those that this radio does not use; None if none are left."""
+    if settings is None or (variant not in NOT_USED and gps is not False):
         return settings
-    left = {name: value for name, value in settings.items() if used(name, variant)}
+    left = {name: value for name, value in settings.items() if used(name, variant, gps)}
     return left if any(name in NAMES for name in left) else None
 
 # What each setting does: the hint that the window shows at the pointer.
 HINTS = {
     'display_mode':
-        'Day colors or Night colors. Automatic lets the radio choose.',
-    'auto_night':
-        'Switch to Night colors at sunset and back to Day colors at sunrise. Needs a GPS position and the time.',
+        'Day colors or Night colors.',
     'brightness_day':
         'Display brightness when the Day colors are in use.',
     'brightness_night':
@@ -242,31 +259,23 @@ HINTS = {
     'brightness_min':
         'Display brightness after the backlight times out. 0 % turns the backlight off. Must be lower than the Day Brightness and the Night Brightness.',
     'backlight_mode':
-        'What turns the backlight on. Auto: a key press or a call. Squelch: a received signal. Manual: the side button only. Buttons: a key press only. None: never.',
+        'What turns the backlight on. Auto: keys, buttons, knobs and received calls. Buttons: keys and side buttons only. None: only a button with the function Backlight.',
     'backlight_timeout':
         'The length of time the backlight remains on.',
     'screen_inverted':
         'Inverted swaps the light and dark colors.',
     'large_text':
         "2 shows the radio's messages in large text.",
-    'classic_screen':
-        'New is the Sentinel6 main screen. Classic is the main screen of the original firmware.',
     'contact_order':
         "Where a caller's name is looked up first: the Contacts, the ID database, or the Talker Alias the caller sends.",
     'last_talker_time':
         "The length of time the last caller's name remains on the display.",
-    'header_time':
-        'Display a clock in the header.',
     'volume_indicator':
         'Display a volume bar when the volume knob is turned.',
     'volume_color':
         'Display the volume bar in color.',
     'leds':
         'The TX/RX LED on the top of the radio.',
-    'time_zone':
-        'Your local time zone, as a difference from UTC.',
-    'local_time':
-        'Display local time instead of UTC.',
     'key_beep':
         'A tone each time a key is pressed.',
     'beep_volume':
@@ -274,8 +283,7 @@ HINTS = {
     'timeout_beep':
         'A warning tone before the transmission times out (see Time-Out Timer in the channel).',
     'tx_beep':
-        'A tone at the start of a transmission, at its end, or both. The start tone is for digital and analog '
-        'channels. The end tone is for digital channels only.',
+        'A tone at the start of a transmission, at its end, or both. For digital and analog channels.',
     'talk_permit_delay':
         'How long after you push the PTT button the radio gives the start tone. The radio transmits from the push. '
         'Start to talk at the tone: then a radio that scans has time to find the call. Only when TX Beep is Start '
@@ -315,7 +323,7 @@ HINTS = {
     'scan_delay':
         'How long the VFO scan stays on a frequency that has a signal. The zone scan does not use this setting.',
     'scan_step':
-        'How long a scan listens on each channel. Values below 30 ms work on analog channels only.',
+        'How long a scan listens on each channel.',
     'scan_on_boot':
         'Start scanning when the radio is turned on.',
     'welcome_1':
@@ -345,7 +353,8 @@ HINTS = {
     'apo_with_rf':
         'A received signal also resets the Auto Power Off time.',
     'eco_level':
-        'A higher level saves more battery, but the start of a call can be missed. More is saved with GPS off.',
+        'On: after 30 seconds with no call and no key press, the receiver switches off and on again and again. This '
+        'saves battery, but the first part of a call can be missed. Off: the receiver is always on.',
     'dmr_position':
         'Position shared on DMR channels.',
     'temperature_offset':
@@ -353,43 +362,33 @@ HINTS = {
     'voltage_offset':
         'Corrects the battery voltage the radio shows.',
     'sb1_short':
-        'What a short press of Side Button 1 (the upper side button) does on the channel screen.',
+        'What a short press of Side Button 1 (the upper side button) does on the channel screen and on the VFO screen.',
     'sb1_long':
         'What a long press of Side Button 1 does. Monitor opens the squelch while you hold the button.',
     'sb1_knob':
         'What the channel knob changes while you hold Side Button 1. Unassigned: the knob changes the channel. '
-        'TX Power changes the Channel Power of the selected channel. '
-        'Talkgroup changes the talkgroup (in the channel\'s RX group list) on a digital channel.',
+        'TX Power changes the Channel Power of the selected channel.',
     'sb2_short':
-        'What a short press of Side Button 2 (the lower side button) does on the channel screen.',
+        'What a short press of Side Button 2 (the lower side button) does on the channel screen and on the VFO screen.',
     'sb2_long':
         'What a long press of Side Button 2 does. Monitor opens the squelch while you hold the button.',
     'sb2_knob':
         'What the channel knob changes while you hold Side Button 2. Unassigned: the knob changes the channel. '
-        'TX Power changes the Channel Power of the selected channel. '
-        'Talkgroup changes the talkgroup (in the channel\'s RX group list) on a digital channel.',
+        'TX Power changes the Channel Power of the selected channel.',
     'star_long':
         'What a long press of the * key does, on the channel screen and on the VFO screen. Keypad Lock locks '
         'the keypad only; the PTT button still works. To unlock, hold the key for 4 seconds. '
-        'With Unassigned, a long press on the VFO screen gives an error beep.',
+        'With Unassigned, a long press gives an error tone.',
     'hash_long':
         'What a long press of the # key does, on the channel screen and on the VFO screen. With Keypad Lock, '
-        'hold the key for 4 seconds to unlock. With Unassigned, a long press on the VFO screen opens the '
-        'spectrum sweep. This is the only way to open the sweep.',
+        'hold the key for 4 seconds to unlock. With Unassigned, a long press gives an error tone.',
     'updown_short':
         'What a short press of the Up key or the Down key does on the channel screen. Zone Up/Down selects the '
-        'next or the previous zone. Talkgroup / Squelch changes the talkgroup (in the channel\'s RX group list) '
-        'on a digital channel and the squelch on an analog channel.',
+        'next or the previous zone.',
     'updown_long':
         'What the Up key or the Down key does while you hold it. Squelch Up/Down changes the squelch of an analog '
         'channel one step at a time until you release the key.',
 }
-
-
-def value_hints(name, variant):
-    """{value: hint} for the lines of one setting's list. The Battery Saver hints have the times and
-    the savings of the UV390."""
-    return {} if variant in NOT_USED else VALUE_HINTS.get(name, {})
 
 
 def layout(image):
@@ -410,7 +409,7 @@ def _table_byte(name, values, byte):
     good = [v for v, _ in values]
     if byte == 1 and 1 not in good:             # Monitor where it is not possible: the radio reads Unassigned
         return 0
-    if byte == PRESS_RESERVED and values in (_PRESS, _LONG):
+    if byte == PRESS_RESERVED and values in (_PRESS, _LONG) or byte == KNOB_REMOVED and values is _KNOB:
         return 0
     return byte if byte in good else STANDARD[name]
 
@@ -420,7 +419,7 @@ def _get(record, kind, where, values=None):
         return record[where] if record[where] in [v for v, _ in values] else values[0][0]
     if kind == "mode":
         bits = struct.unpack_from("<L", record, BITS)[0]
-        return 0 if not bits & (1 << 16) else 2 if bits & (1 << 17) else 1
+        return 2 if bits & (1 << 16) and bits & (1 << 17) else 1        # bit 16 clear: no choice made, Day
     if kind == "byte":
         return record[where]
     if kind == "signed":
@@ -442,11 +441,8 @@ def _set_bit(record, number, on):
 
 def _put(record, kind, where, value):
     if kind == "mode":
-        if value == 0:
-            _set_bit(record, 16, False)     # bit 17 stays: the radio does not use it then
-        else:
-            _set_bit(record, 16, True)
-            _set_bit(record, 17, value == 2)
+        _set_bit(record, 16, True)
+        _set_bit(record, 17, value == 2)
     elif kind in ("byte", "choice"):
         record[where] = value
     elif kind == "signed":
@@ -464,16 +460,21 @@ def _put(record, kind, where, value):
         _set_bit(record, where, bool(value) if kind == "bit" else not value)
 
 
-ECO_OLD = {3: 2, 5: 4}          # Battery Saver bytes 3 and 5: the firmware reads them as 2 and 4
+BACKLIGHT_MODES = (0, 3, 4)     # any other byte, also the old Squelch (1) and Manual (2), is Auto; a Write puts the 0 in the radio
 
-# Measured on the UV390 only: value_hints() does not give them for another radio.
-# A hint for one value of a setting, shown on that line of the list: {setting: {value: text}}.
-_SAVER = ("Starts after %d seconds with no signal and no key press. Up to %s second of the start of a call "
-          "can be missed. Uses about %s less battery while idle (estimate).")
-VALUE_HINTS = {"eco_level": {0: "The radio always listens. No part of a call is missed.",
-                             1: _SAVER % (10, "0.1", "15%"),
-                             2: _SAVER % (8, "0.2", "a third"),
-                             4: _SAVER % (4, "0.7", "45%")}}
+def with_record(image):
+    """The codeplug of a radio on a cable with a settings record. Such a radio works without one, with its standard
+    values, and makes none by itself. This is the same record (s6_settings_default_rec in the firmware of the DM32),
+    so the radio works as before. Only where the place is empty: a UV390 makes its own."""
+    if layout(image) != 0xFFFFFFFF:
+        return image
+    record = bytearray(SIZE)
+    record[0:4] = struct.pack("<L", KNOWN_LAYOUT)
+    for at, value in ((7, 0x7F), (12, 64), (13, 3), (71, 2), (72, 4), (73, 5), (74, 4), (78, 100), (79, 100), (85, 5),
+                      (91, 10), (92, 3), (93, 1), (101, 0x75), (102, 10), (103, 10), (104, 10), (105, 1), (107, 5),
+                      (108, 3)):
+        record[at] = value
+    return image[:ADDR] + bytes(record) + image[ADDR + SIZE:]
 
 
 def settings_of(image):
@@ -486,7 +487,11 @@ def settings_of(image):
     for name, _, _, kind, where, size in FIELDS:
         out[name] = (_text(image[where:where + size]) if kind == "text" else
                      _table_byte(name, size, image[where]) if kind == "table" else _get(record, kind, where, size))
-    out["eco_level"] = ECO_OLD.get(out["eco_level"], out["eco_level"])
+    out["eco_level"] = 1 if out["eco_level"] else 0     # Batt Saver: the old Low, Med and High are On
+    if out["backlight_mode"] not in BACKLIGHT_MODES:
+        out["backlight_mode"] = 0
+    if out["scan_step"] not in SCAN_STEPS:
+        out["scan_step"] = 0
     return out
 
 
@@ -577,7 +582,10 @@ def apply_settings(settings, image):
         if name not in settings:
             continue
         if kind == "table":
-            if settings[name] != _table_byte(name, size, image[where]):             # the same function: the byte stays
+            # The same function: the byte stays. Not where firmware before UV390 1.5.2 reads a talkgroup function:
+            # a knob that is Unassigned (3, or an empty byte of Side Button 2), and the old Up/Down Short Press.
+            old = (size is _KNOB and settings[name] == 0) or (size is _UPDOWN_SHORT and image[where] == UPDOWN_REMOVED)
+            if old or settings[name] != _table_byte(name, size, image[where]):
                 out[where] = settings[name]
         elif kind == "choice":
             if settings[name] != _get(record, kind, where, size):          # the radio reads the same: the byte stays

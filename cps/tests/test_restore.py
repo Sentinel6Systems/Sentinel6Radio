@@ -4,6 +4,7 @@
 write of the Pre-S6 Backup and the whole sequence. No radio, no USB. The
 chips are small made-up ones; the real chip has 16 MB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import hashlib
 import random
 import struct
@@ -14,9 +15,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from s6cps import actions                                   # noqa: E402
-from s6cps.core import fwlink, model, oem, restore, roster  # noqa: E402
+from s6cps.core import fwlink, model, oem, oglink, restore, roster  # noqa: E402
 from s6cps.ui import words                                  # noqa: E402
 from test_backup import UNIT                                # noqa: E402
+from test_gate import FakeRadio                             # noqa: E402
 from test_update import (FIRMWARE, NO_WAIT, PORT, SOCKET, Bench, FakeUpdateLink,   # noqa: E402
                          OemRadio)
 
@@ -152,6 +154,31 @@ class RestoreBench(Bench):
 class Restore(RestoreBench):
     """Restore to OEM Firmware on a made-up radio."""
 
+    def test_cancel_before_the_firmware_leaves_no_mark(self):
+        """At each stage before the TYT firmware: the radio is not marked "restore not done"."""
+        for at in ("check", "mode", "send"):
+            stages = []
+
+            def stage(name, ticket):
+                stages.append(name)
+                if name == at:
+                    raise oglink.Canceled("Canceled.")
+            with self.assertRaises(oglink.Canceled):
+                actions.restore_tyt_run(
+                    self.folder, self.tyt, stage, scan=self.scan_for(stages), radios=self.radios, rules=self.rules,
+                    open_link=self.open_link, backups_root=self.root,
+                    open_update_link=lambda port: FakeUpdateLink(self.loader), open_oem=lambda port: self.oem_link(),
+                    **NO_WAIT)
+            self.assertEqual((roster.restoring(roster.load()), self.loader.erased), ([], []), at)
+
+    def test_a_radio_with_newer_firmware(self):
+        """Restore to OEM Firmware needs no known memory layout: the memory is erased."""
+        self.radio.info = FakeRadio(b"", built="20270101000000", revision="S6-1.6.0").info
+        self.radio.flash[0x604B:0x604F] = b"\x82\x47\0\0"
+        stages = []
+        self.run_restore(stages)
+        self.assertEqual(stages[-1], "verify")
+
     def test_the_backup_is_found(self):
         found = restore.backups_for(UNIT)
         self.assertEqual([f for f, _ in found], [self.folder])
@@ -208,6 +235,7 @@ class Restore(RestoreBench):
         stages = []
         ticket, outcome = self.run_restore(stages)
         self.assertEqual(stages, list(actions.RESTORE_STAGES))
+        self.assertEqual([n for letter, n in self.radio.requests if letter == "C" and n < 7], [0, 5])    # one session
         self.assertEqual(self.loader.firmware(len(FIRMWARE)), FIRMWARE)                 # the TYT firmware
         self.assertEqual(bytes(self.chip_radio.chip), self.stock)                        # the Pre-S6 Backup
         self.assertIsNotNone(ticket.backup_folder)                                       # the backup before

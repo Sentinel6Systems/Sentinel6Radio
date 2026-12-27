@@ -3,6 +3,7 @@
 """The table of Radio Types: the UV390 rows are as before it, and a row that is not finished
 is not offered anywhere."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import unittest
 
 from s6cps.core import firmware, model, package, radio_types, roster
@@ -10,9 +11,10 @@ from s6cps.devices import tyt_og_codeplug as cp
 
 
 class Table(unittest.TestCase):
-    def test_uv390_as_before(self):
-        self.assertEqual(model.RADIO_TYPE, {"5w": "UV390 5W", "10w": "UV390 10W"})
-        self.assertEqual(model.TYPE_TEXT, {"tyt-mduv390-5w": "UV390 5W", "tyt-mduv390-10w": "UV390 10W"})
+    def test_the_names_and_the_uv390_as_before(self):
+        self.assertEqual(model.RADIO_TYPE, {"5w": "UV390 5W", "10w": "UV390 10W", "dm32": "DM32 8W"})
+        self.assertEqual(model.TYPE_TEXT, {"tyt-mduv390-5w": "UV390 5W", "tyt-mduv390-10w": "UV390 10W",
+                                           "baofeng-dm32uv": "DM32 8W"})
         for key in ("5w", "10w"):
             t = radio_types.TYPES[key]
             self.assertEqual((t.number, t.link, t.offset), (6, radio_types.USB, 0))
@@ -23,10 +25,14 @@ class Table(unittest.TestCase):
 
     def test_only_finished_types_are_offered(self):
         for offered in (roster.VARIANTS, package.VARIANTS, tuple(model.RADIO_TYPE)):
-            self.assertEqual(offered, ("5w", "10w"))
-        self.assertIsNone(firmware.NAME.match("Sentinel6-UV390-1.3.0-dm32.s6fw"))
-        self.assertTrue(firmware.NAME.match("Sentinel6-UV390-1.3.0-10w.s6fw"))
-        for key in ("dm32", "db25"):
+            self.assertEqual(offered, ("5w", "10w", "dm32"))
+        self.assertIsNone(firmware.named("Sentinel6-UV390-1.3.0-dm32.s6fw"))
+        self.assertIsNone(firmware.named("Sentinel6-DM32-1.5.0-5w.s6fw"))
+        for name, found in (("Sentinel6-UV390-1.3.0-10w.s6fw", ("1.3.0", "10w")),
+                            ("Sentinel6-DM32-1.5.0.s6fw", ("1.5.0", "dm32"))):
+            self.assertEqual(firmware.named(name), found)
+            self.assertEqual(firmware.file_name(*found), name)
+        for key in ("db25",):
             with self.assertRaises(ValueError):
                 roster.add(model.Identity(unit="0" * 12), key)
             with self.assertRaises(package.PackageError):

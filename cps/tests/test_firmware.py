@@ -3,6 +3,7 @@
 """Offline tests for the firmware list: the firmware that came with the software,
 the firmware that was added, and the check for new firmware. No radio, no Internet."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import hashlib
 import json
 import sys
@@ -17,7 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import signing                                                             # noqa: E402
 from s6cps.core import firmware, package                                   # noqa: E402
+from s6cps.core import release_sources as rs                                # noqa: E402
 from s6cps.ui import words                                                 # noqa: E402
+
+GITHUB = ["https://github.com/Sentinel6Systems/Sentinel6Radio"]
+API = "https://api.github.com/repos/Sentinel6Systems/Sentinel6Radio/releases?per_page=30"
 
 
 def make(folder, version, variant, built="20261213083629", fill=1, name=None):
@@ -235,26 +240,26 @@ class FirmwareList(unittest.TestCase):
 
         def get(url, most):
             asked.append(url)
-            return json.dumps(releases).encode() if url == firmware.RELEASES else files[url]
+            return json.dumps(releases).encode() if url == API else files[url]
 
-        found = firmware.available(self.items(), get=get)
+        found = firmware.available(self.items(), get=get, sources=GITHUB)
         self.assertEqual([(e["version"], e["variant"]) for e in found], [("1.3.3", "5w"), ("1.3.3", "10w")])
-        self.assertEqual(asked, [firmware.RELEASES, base + "v2/SHA256SUMS"])   # no firmware file is asked for yet
-        item = firmware.get(found[0], added=self.added, get=get)
+        self.assertEqual(asked, [API, base + "v2/SHA256SUMS"])   # no firmware file is asked for yet
+        item = firmware.get(found[0], added=self.added, get=get, sources=GITHUB)
         self.assertEqual((item.package.version, item.package.variant, item.included), ("1.3.3", "5w", False))
-        self.assertEqual(firmware.available(self.items(), get=get), [found[1]])
+        self.assertEqual(firmware.available(self.items(), get=get, sources=GITHUB), [found[1]])
 
         files[found[1]["url"]] = new5.read_bytes()                          # not the file that the release names
         with self.assertRaises(firmware.FirmwareError) as e:
-            firmware.get(found[1], added=self.added, get=get)
+            firmware.get(found[1], added=self.added, get=get, sources=GITHUB)
         self.assertIn("the SHA-256 is different", str(e.exception))
         self.assertEqual(len(self.items()), 2)
 
         with self.assertRaises(firmware.FirmwareError):
-            firmware.available(self.items(), get=lambda url, most: b"<html>")
-        with self.assertRaises(firmware.FirmwareError) as e:
-            firmware.fetch("https://example.com/Sentinel6-UV390-1.3.3-5w.s6fw", 100)
-        self.assertIn("is not an address of GitHub", str(e.exception))
+            firmware.available(self.items(), get=lambda url, most: b"<html>", sources=GITHUB)
+        with self.assertRaises(rs.SourceError) as e:
+            rs.fetch("http://example.com/Sentinel6-UV390-1.3.3-5w.s6fw", 100)
+        self.assertIn("is not an https address", str(e.exception))
 
     def test_the_words_for_new_firmware(self):
         headline, text, go = words.firmware_found([{"version": "1.3.3", "variant": "10w"}])

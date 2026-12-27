@@ -27,6 +27,18 @@ the codec goes, and the manifest has one more field and the zip one more member:
 "sha256" and "bytes" are those of the complete firmware, so with_codec() can
 verify the result to the last bit. core/codec.py finds the file.
 
+Format 3 is a package for a radio whose voice codec comes from the radio itself (DM32): from the
+backup of its program chip, taken before the install, or from the firmware file of its maker.
+firmware.bin has zeros where the codec bytes go, and the manifest has:
+
+    "codec": {"pieces": [[offset, source, bytes], ...]}
+                                    `bytes` bytes at `offset` in firmware.bin are the bytes at
+                                    `source` in the maker's firmware; both count from the start
+                                    of the firmware space
+
+There is no mask and no name of a file: the result is right if it has the "sha256" of the manifest.
+maker_firmware() gives the maker's firmware from a backup of the program chip or from the maker's file.
+
 Format 1 is a package that is complete as it is. It holds the manufacturer's
 codec in enciphered form, so it is private, like a backup.
 """
@@ -34,6 +46,7 @@ codec in enciphered form, so it is private, like a backup.
 import hashlib
 import json
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,12 +55,12 @@ from .model import RADIO_TYPE as WORDS     # "UV390 5W"
 
 EXT = ".s6fw"
 FORMAT = 2                         # what make() writes for a package with no codec
-FORMATS = (1, 2)
+FORMATS = (1, 2, 3)
+MAKER_HEADER = 0x100               # the firmware file of a maker: the loader's name, then the firmware here
 MASK = 1024
 CODEC_FIELDS = ("offset", "bytes", "donor_sha256", "donor_offset")
 FIRMWARE = "Sentinel6 firmware"
-BASE = 0x0800C000                  # where the firmware starts in the radio's processor
-LIMIT = 0x08100000 - BASE          # the largest firmware that fits
+LIMIT = max(t.limit for t in radio_types.TYPES.values())   # the largest firmware of any Radio Type
 VARIANTS = radio_types.OFFERED
 FIELDS = ("format", "firmware", "version", "variant", "radio_type", "platform_code",
           "revision", "built", "base", "bytes", "sha256")
@@ -76,6 +89,18 @@ class Package:
         if self.complete:
             return self
         c = self.codec
+        if self.manifest["format"] == 3:
+            data = bytearray(self.data)
+            for offset, source, n in c["pieces"]:
+                if source + n > len(donor):
+                    raise PackageError("The voice codec is not in this file. The firmware is not used.")
+                data[offset:offset + n] = donor[source:source + n]
+            if hashlib.sha256(data).hexdigest() != self.manifest["sha256"]:
+                raise PackageError("The firmware in %s with the voice codec does not match its checksum. "
+                                   "The firmware is not used." % self.path.name)
+            if not _release(data):
+                raise PackageError(NOT_RELEASE % self.path.name)
+            return Package(self.path, self.manifest, bytes(data), None, True)
         if hashlib.sha256(donor).hexdigest() != c["donor_sha256"] or len(donor) < c["donor_offset"] + c["bytes"]:
             raise PackageError("The voice codec file is not the file that %s names." % self.path.name)
         start, source, mask = c["offset"], c["donor_offset"], self.mask
@@ -99,19 +124,15 @@ class Package:
         """'Sentinel6 firmware 1.0.0, UV390 5W'"""
         return "%s %s, %s" % (FIRMWARE, self.version, WORDS[self.variant])
 
-    def build_entry(self):
-        """This release, in the form the list of known releases uses."""
-        m = self.manifest
-        return {"platform_code": m["platform_code"], "revision": m["revision"], "variant": m["variant"],
-                "version": m["version"], "built": m["built"]}
 
-
-def manifest_for(data, version, variant, revision, built, platform_code=6):
+def manifest_for(data, version, variant, revision, built, platform_code=None):
     if variant not in VARIANTS:
-        raise PackageError("The Firmware Type must be 5w or 10w.")
+        raise PackageError("The Firmware Type must be %s." % " or ".join(VARIANTS))
+    if platform_code is None:
+        platform_code = radio_types.TYPES[variant].number
     return {"format": 1, "firmware": FIRMWARE, "version": version, "variant": variant,
             "radio_type": radio_types.TYPES[variant].radio_type, "platform_code": platform_code,
-            "revision": revision, "built": built, "base": BASE, "bytes": len(data),
+            "revision": revision, "built": built, "base": radio_types.TYPES[variant].base, "bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
@@ -123,7 +144,7 @@ def _write_manifest(z, manifest, sign):
         z.writestr("manifest.sig", sign(text))
 
 
-def make(path, data, version, variant, revision, built, platform_code=6, sign=None):
+def make(path, data, version, variant, revision, built, platform_code=None, sign=None):
     """Write a package. Used by the tests; the firmware side writes the same form."""
     manifest = manifest_for(data, version, variant, revision, built, platform_code)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -132,7 +153,7 @@ def make(path, data, version, variant, revision, built, platform_code=6, sign=No
     return manifest
 
 
-def make_without_codec(path, data, mask, codec, version, variant, revision, built, platform_code=6,
+def make_without_codec(path, data, mask, codec, version, variant, revision, built, platform_code=None,
                        sign=None):
     """Write a format 2 package. `data` is the complete firmware as the radio
     receives it; its codec area is replaced with zeros in the file. `codec` has
@@ -148,7 +169,51 @@ def make_without_codec(path, data, mask, codec, version, variant, revision, buil
     return manifest
 
 
+def maker_firmware(data, variant):
+    """The firmware of the maker, from the start of the firmware space: `data` is a backup of the
+    program chip of a radio of this Radio Type, or the firmware file of its maker. None: neither."""
+    radio = radio_types.TYPES[variant]
+    if radio.loader and data.startswith(radio.loader) and len(data) > MAKER_HEADER:
+        return data[MAKER_HEADER:]
+    if radio.program and len(data) == radio.program[0]:
+        return data[radio.program[1]:]
+    return None
+
+
+def _pieces_ok(manifest, data):
+    c = manifest.get("codec")
+    pieces = c.get("pieces") if isinstance(c, dict) else None
+    if not isinstance(pieces, list) or not pieces or len(pieces) > 16:
+        return False
+    end = 0
+    for piece in pieces:
+        if not (isinstance(piece, list) and len(piece) == 3
+                and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in piece)):
+            return False
+        offset, _, n = piece
+        if n == 0 or offset < end or offset + n > len(data) or data[offset:offset + n].count(0) != n:
+            return False
+        end = offset + n
+    return True
+
+
+def make_with_pieces(path, data, pieces, version, variant, revision, built, sign=None):
+    """Write a format 3 package. `data` is the complete firmware; the `pieces` ([offset, source,
+    bytes]) are replaced with zeros in the file. Used by the tests; the firmware side writes the same form."""
+    manifest = manifest_for(data, version, variant, revision, built)
+    manifest.update(format=3, codec={"pieces": [list(piece) for piece in pieces]})
+    stored = bytearray(data)
+    for offset, _, n in pieces:
+        stored[offset:offset + n] = bytes(n)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        _write_manifest(z, manifest, sign)
+        z.writestr("firmware.bin", bytes(stored))
+    return manifest
+
+
 def _codec_ok(manifest, data, mask):
+    if manifest["format"] == 3:
+        return _pieces_ok(manifest, data)
     c = manifest.get("codec")
     if not isinstance(c, dict) or any(not isinstance(c.get(k), int) or c[k] < 0 for k in ("offset", "bytes",
                                                                                          "donor_offset")):
@@ -185,6 +250,19 @@ def _types_ok(manifest):
     return len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)
 
 
+# A DM32 firmware says what it was built for, one time: "S6-PROFILE=RELEASE;" or "S6-PROFILE=BENCH;" (a
+# build for the workbench, with the debug link). Only a release build is installed, and the manifest of
+# its package must not say BENCH. There is no way around this in the program.
+RELEASE = "RELEASE"
+PROFILE_MARK = b"S6-PROFILE="
+NOT_RELEASE = "%s is not a Sentinel6 firmware update package."
+
+
+def _release(data):
+    at = data.find(PROFILE_MARK)
+    return at >= 0 and data.count(PROFILE_MARK) == 1 and data[at:at + 19] == PROFILE_MARK + b"RELEASE;"
+
+
 def load(path):
     """Open a package and verify it. Raises PackageError with a plain reason."""
     path = Path(path)
@@ -195,7 +273,7 @@ def load(path):
             signed = _member(z, "manifest.sig", 64) if "manifest.sig" in z.namelist() else None
             data = _member(z, "firmware.bin", LIMIT)
             mask = _member(z, "codec-mask.bin", MASK) if "codec-mask.bin" in z.namelist() else None
-    except (OSError, KeyError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile):
+    except (OSError, KeyError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error):
         raise PackageError("%s is not an update package." % path.name)
     if not isinstance(manifest, dict):
         raise PackageError("%s is not an update package." % path.name)
@@ -211,9 +289,13 @@ def load(path):
     if manifest["variant"] not in VARIANTS \
             or manifest["radio_type"] != radio_types.TYPES[manifest["variant"]].radio_type:
         raise PackageError("%s is for a radio type that is not supported." % path.name)
-    if manifest["base"] != BASE or not 0x1000 <= len(data) <= LIMIT:
+    radio = radio_types.TYPES[manifest["variant"]]
+    if manifest["base"] != radio.base or not 0x1000 <= len(data) <= radio.limit:
         raise PackageError("The firmware in %s does not have a correct size or address." % path.name)
-    without_codec = manifest["format"] == 2
+    without_codec = manifest["format"] in (2, 3)
+    if manifest["format"] == (2 if radio.program else 3):      # each Radio Type has one way to get its codec
+        raise PackageError("%s is not a complete update package (the data for the voice codec is not correct)."
+                           % path.name)
     if without_codec and not _codec_ok(manifest, data, mask):
         raise PackageError("%s is not a complete update package (the data for the voice codec is not correct)."
                            % path.name)
@@ -222,4 +304,6 @@ def load(path):
         raise PackageError("%s is damaged: the firmware does not match its checksum." % path.name)
     if not (isinstance(manifest["built"], str) and len(manifest["built"]) == 14 and manifest["built"].isdigit()):
         raise PackageError("%s does not give the date of its firmware." % path.name)
+    if radio.program and (manifest.get("profile", RELEASE) != RELEASE or not _release(data)):
+        raise PackageError(NOT_RELEASE % path.name)
     return Package(path, manifest, data, mask, not without_codec)

@@ -16,7 +16,7 @@
     python3 -m s6cps profiles save 5w|10w [NAME]
                                          saves the Radio Profile of the connected radio
     python3 -m s6cps firmware         shows the firmware list
-    python3 -m s6cps firmware check   looks for new firmware on GitHub (uses the Internet)
+    python3 -m s6cps firmware check   looks for new firmware (uses the Internet)
     python3 -m s6cps firmware check --get
                                          gets the new firmware and puts it in the firmware list
     python3 -m s6cps firmware import FILE
@@ -72,8 +72,7 @@ def _print_identity(i):
     row("Radio Type", i.type_text)
     row("Radio ID", i.radio_id)
     row("Radio Alias", i.radio_name)
-    version = i.firmware_version or "not recognized"
-    row("Firmware Version", version + ("" if i.firmware_confirmed else "  (not confirmed)"))
+    row("Firmware Version", i.firmware_version)
     row("Firmware Type", RADIO_TYPE.get(i.variant_firmware))
     row("Factory Marking", RADIO_TYPE.get(i.variant_hardware, "None"))
     row("Firmware Revision", i.firmware_revision)
@@ -97,6 +96,7 @@ def _factory_data(out):
     import os
     from .core import model, oglink
     from .devices import tyt_og
+    link = None
     if not out or os.path.exists(out):
         print("factory-data OUT   (OUT must not exist yet)")
         return 2
@@ -107,11 +107,14 @@ def _factory_data(out):
     try:
         with oglink.OgLink(st.device.port) as link:
             ident = tyt_og.identify(link)
+            link.start_session()
             data = tyt_og.read_security_registers(link)
             again = tyt_og.read_security_registers(link)
     except oglink.LinkError as e:
-        print("Read failed. %s" % e)
+        print("Read failed. %s" % oglink.stopped(e, link))
         return 1
+    if link.session:
+        print(oglink.OUT_OF_SERVICE)
     if data is None or data != again:
         print("Verification failed. The 2 copies of the factory data are not identical. No file was saved.")
         return 1
@@ -154,6 +157,8 @@ def _backup(full):
         print("\nBackup failed. %s" % e)
         return 1
     print("\rBackup successful and verified (%d s). The radio was read 2 times, and the copies are identical." % (time.time() - started))
+    if result.out_of_service:
+        print(oglink.OUT_OF_SERVICE)
     _print_backup(result)
     print()
     print("\n".join(tyt_og_codeplug.lines(lst)))
@@ -181,8 +186,9 @@ def _read():
     if read.empty:
         print("\rThe radio has no codeplug yet. To give the radio a codeplug, write one to it.")
         return 0
-    print("\rCodeplug read from radio %s%s. The codeplug was not saved."
-          % (radio["radio_id"], " (%s)" % radio["label"] if radio["label"] else ""))
+    from .ui import words
+    print("\rCodeplug read from %s. The codeplug was not saved."
+          % words.profile_name(radio["radio_id"], radio["label"]))
     print()
     print("\n".join(tyt_og_codeplug.lines(lst)))
     return 0
@@ -227,6 +233,7 @@ def _change(what, write, run):
     """Shared by `clean` and `restore`: run a change through the gate and say what happened."""
     import time
     from . import actions
+    from .core import oglink
     shown = [0]
 
     def progress(done, total, text):
@@ -240,6 +247,8 @@ def _change(what, write, run):
         print("\n%s failed. %s" % (what, e))
         if e.report and e.report.backup_folder:
             print("Backup from before: %s" % e.report.backup_folder)
+        if e.report and e.report.out_of_service:
+            print(oglink.OUT_OF_SERVICE)
         return 1
     i = report.identity
     print("\rRadio ID %s%s.%s" % (
@@ -319,6 +328,10 @@ def _update(path, write, options=()):
             print("\r%s. %s" % (words.sentence(words.radio(ticket.identity)), words.VERIFIED))
             if ticket.backup_folder:
                 print("Backup: %s" % ticket.backup_folder)
+            if ticket.port:                 # on a programming cable: the program cannot see the mode
+                steps(words.CABLE_UPDATE_MODE[:1] + (words.CABLE_UPDATE_MODE[1][:-1],))
+                input("Press Enter when the radio is in Firmware Update mode. Press Ctrl+C to cancel. ")
+                return
             steps(words.UPDATE_MODE)
             print("Waiting for the radio in Firmware Update mode... Press Ctrl+C to cancel.")
         elif name == "send":
@@ -362,7 +375,10 @@ def _recover(path, name, write, options=()):
             print("\r%3d%%  %-44s" % (done * 100 // max(total, 1), text), end="", flush=True)
 
     def stage(stage_name, ticket):
-        if stage_name == "send":
+        if stage_name == "mode":            # on a programming cable: the program cannot see the mode
+            print("\n" + words.procedure((words.CABLE_UPDATE_MODE[0], words.CABLE_UPDATE_MODE[1][:-1])))
+            input("Press Enter when the radio is in Firmware Update mode. Press Ctrl+C to cancel. ")
+        elif stage_name == "send":
             print(words.UPDATE_CAUTION)
         elif stage_name == "normal":
             print("\rFirmware written.%s" % (" " * 40))
@@ -416,7 +432,7 @@ def _firmware(args, get, remove=False):
             if not found:
                 print(words.FIRMWARE_NONE_NEW)
                 return 0
-            print("New firmware on GitHub:")
+            print("New firmware from Sentinel6 Systems:")
             for e in found:
                 print("  %-8s %s" % (e["version"], words.RADIO_TYPE[e["variant"]]))
             if not get:
@@ -476,7 +492,7 @@ def _template(words, replace):
     except actions.ActionError as e:
         print(e)
         return 1
-    source = tpl.get("source") or {}
+    source = template.source_of(tpl)
     print("Codeplug revision %s, saved %s" % (tpl["revision"], tpl["saved"]))
     if source.get("backup"):
         print("Made from the backup %s of radio %s" % (source["backup"], source.get("radio_id")))
@@ -549,7 +565,10 @@ def _roster(words):
         return 1 if ident.problems else 0
     try:
         radios = roster.load()
-    except (OSError, ValueError) as e:
+    except ValueError as e:
+        print(e)
+        return 1
+    except OSError as e:
         print("Unable to read the Radio Profile file: %s" % e)
         return 1
     if not radios:

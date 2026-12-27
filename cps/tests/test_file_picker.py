@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-BSD-3-Clause-NoCommercial
 # Copyright (C) 2026 Sentinel6 Systems
 """The AppImage uses the file picker of the desktop, and no page of the program turns that off."""
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import unittest
 from pathlib import Path
 

@@ -23,6 +23,7 @@ is taken from it).
 
 import struct
 
+from ..core import model
 from . import tyt_og_codeplug as cp
 
 NAME_SIZE = 16
@@ -48,6 +49,10 @@ SQUELCH_MAX = 21                # 0 = the radio's squelch, 1..21 = 0 to 100 % in
 TOT_STEP = 15                   # seconds
 
 SPDR_NO_KEY = "An SPDR channel must have a key. Select Key 1 to Key 12."
+# A channel whose key byte means nothing.
+KEY_DAMAGED = "The Encryption setting is damaged. Select Off or Key 1 to Key 12."
+KEY_DAMAGED_SPDR = "The Encryption setting is damaged. Select Key 1 to Key 12."
+SPDR_RATE_WRONG = "The SPDR Rate setting is not correct."
 SPDR_TOT_WRONG = "The Time-Out Timer of an SPDR channel must be from 15 s to 1425 s."
 
 # Plain records for the first entry of a kind, when there is none to copy.
@@ -109,11 +114,11 @@ def channel_record(ch, record):
     if ch["mode"] == "SPDR":                    # an SPDR channel has no Radio ID of its own: on every
         r[38] &= 0x7F                           # write, so a mark left from a Digital channel goes
     if ch["mode"] == "DMR" and r[38] & 0x80:
-        # There is no per-channel Radio ID (CPS-CONTRACT from firmware 1.3.52: the CPS leaves byte 38 bit 0x80 clear).
-        # On every Write the mark goes, and the key moves from byte 42 to byte 41: same key.
-        e = r[cp.OWN_ID_KEY_BYTE]
+        # There is no per-channel Radio ID (from firmware 1.3.52 the CPS leaves byte 38 bit 0x80 clear).
+        # On every Write the mark goes, and the key moves from byte 42 to byte 41: same key. A damaged
+        # byte stays damaged: it does not become Off.
         r[38] &= 0x7F
-        r[41] = e - cp.OWN_ID_KEY if cp.OWN_ID_KEY < e <= cp.OWN_ID_KEY + cp.KEYS else 0xFF
+        r[41] = cp.own_id_key(r[cp.OWN_ID_KEY_BYTE])
         r[cp.OWN_ID_KEY_BYTE] = 0
     if ch["power_level"] != was.power_level:
         r[25] = ch["power_level"]
@@ -137,7 +142,7 @@ def channel_record(ch, record):
         if ch["tot"] != (r[27] if ch["mode"] != was.mode else now.tot):
             r[27] = ch["tot"]
     if ch["mode"] == "SPDR":
-        r[cp.SPDR_RATE_BYTE] = cp.SPDR_RATE_1200
+        r[cp.SPDR_RATE_BYTE] = cp.spdr_rate(ch.get("spdr_rate"))
     if ch["mode"] == "FM":
         # Firmware 1.3.42: an FM channel ignores a key and transmits in the clear. No key is left
         # in it: a real key number in byte 41 (Key 1 to 12) becomes Encryption Off. The other
@@ -164,12 +169,42 @@ def channel_record(ch, record):
             r[43] = ch.get("group_list") or 0
         e = ch.get("encryption") or "clear"
         if e != now.encryption:
-            key = None if e == "clear" else int(e.split()[1])
-            if now.own_id:
-                r[cp.OWN_ID_KEY_BYTE] = cp.OWN_ID_CLEAR if key is None else cp.OWN_ID_KEY + key
-            else:
-                r[41] = 0xFF if key is None else key
+            r[41] = {"clear": cp.KEY_OFF, cp.DAMAGED: cp.KEY_DAMAGED}.get(e) or int(e.split()[1])
     return bytes(r)
+
+
+def mark_damaged(channels):
+    """The channels of a saved codeplug. CPS 1.5.0 saved a damaged key byte as Off: the record in the file
+    still has the byte, so the channel gets its mark back."""
+    for c in channels:
+        if c.get("mode") in cp.DIGITAL and c.get("encryption") in ("clear", None) and record_damaged(c):
+            c["encryption"] = cp.DAMAGED
+
+
+def settle_damaged(channels):
+    """Before a save: a channel for which the operator selected Off or a key gets that in its record
+    too, so mark_damaged() does not mark it again."""
+    for c in channels:
+        if c.get("encryption") != cp.DAMAGED and record_damaged(c):
+            c["record"] = channel_record(c, _record(c, cp.CHANNEL_SIZE)).hex()
+
+
+def record_damaged(entry):
+    try:
+        record = _record(entry, cp.CHANNEL_SIZE)
+    except ValueError:
+        return False
+    return record is not None and cp.channel(0, record).encryption == cp.DAMAGED
+
+
+def tone_kept(entry, field):
+    """The tone is the one in the channel's own record: a Write puts the same bytes back, also when they
+    are not a tone."""
+    try:
+        record = _record(entry, cp.CHANNEL_SIZE)
+    except ValueError:
+        return False
+    return record is not None and entry.get(field) == getattr(cp.channel(0, record), field)
 
 
 def zone_record(zone, record=NEW_ZONE):
@@ -326,7 +361,6 @@ def apply(lists, image):
 # (firmware 1.3.23 has P1 only and does not read P2).
 
 SCAN_NO_SPACE = "The zone scan data does not fit in the radio's memory. No data was written to the radio."
-SCAN_UNKNOWN = "The radio has zone scan data of an unknown size. No data was written to the radio."
 SCAN_LIMIT = 0x2F000                    # the block ends before this (0x2F000-0x2F003: the radio's own bytes)
 
 
@@ -354,8 +388,8 @@ def _put_scan(im, zones):
     at_area = cp.ADDR_CUSTOM
     for kind, at, length in cp.custom_blocks(bytes(im)):
         if kind == cp.CUSTOM_SCAN:
-            if length != cp.SCAN_SIZE:
-                raise ValueError(SCAN_UNKNOWN)
+            if length != cp.SCAN_SIZE or cp.SCAN_VERSION < im[at] < 0xFF:
+                raise ValueError(model.DIFFERENT_LAYOUT)
             im[at:at + length] = scan_block(zones)
             return
     if all(scan_of(z) == cp.SCAN_DEFAULT for z in zones):
@@ -376,9 +410,10 @@ def _put_scan(im, zones):
 
 def record_block(name, revision, saved):
     """The 48 bytes of the record. `saved`: the save time "YYYY-MM-DD HH:MM:SS" of the
-    codeplug file (the computer's clock, never the radio's), or None: date 0."""
+    codeplug file (the computer's clock, never the radio's), its date as the number YYYYMMDD,
+    or None: date 0."""
     raw = name.encode("ascii", "replace")[:cp.RECORD_NAME]
-    date = int(saved[:10].replace("-", "")) if saved else 0
+    date = saved if isinstance(saved, int) else int(saved[:10].replace("-", "")) if saved else 0
     return raw + bytes(cp.RECORD_NAME - len(raw)) + struct.pack("<LL", revision, date)
 
 
@@ -407,6 +442,20 @@ def apply_record(record, image):
     im[start + 8:start + 8 + cp.RECORD_SIZE] = data
     im[start + 8 + cp.RECORD_SIZE:start + 16 + cp.RECORD_SIZE] = b"\xff" * 8   # the chain ends here
     return bytes(im)
+
+
+def remove_record(image):
+    """The codeplug `image` without a record: the block goes out of the chain and the blocks after it
+    move up. The radio then shows "No codeplug name"."""
+    for kind, at, length in cp.custom_blocks(image):
+        if kind == cp.CUSTOM_RECORD:
+            im, start, end = bytearray(image), at - 8, cp.ADDR_CUSTOM + cp.chain_end(image)
+            if end > SCAN_LIMIT:                        # other data is there: nothing is moved, the record is emptied
+                return apply_record(("", 0, None), image)
+            rest = bytes(im[at + length:end])
+            im[start:end] = rest + b"\xff" * (end - start - len(rest))
+            return remove_record(bytes(im))
+    return bytes(image)
 
 
 def encoded(lists):
@@ -544,6 +593,8 @@ def problems(lists):
             out.append("%s: The Channel Type must be FM, DMR or SPDR." % where)
         if c.get("mode") == "FM":
             for field, label in (("rx_tone", "RX Tone"), ("tx_tone", "TX Tone")):
+                if tone_kept(c, field):
+                    continue
                 try:
                     if cp.tone(tone_value(c.get(field))) != c.get(field):
                         raise ValueError
@@ -552,6 +603,8 @@ def problems(lists):
         if c.get("mode") == "SPDR":
             if not (isinstance(c.get("tot"), int) and 1 <= c["tot"] <= cp.SPDR_TOT_MAX):
                 out.append("%s: %s" % (where, SPDR_TOT_WRONG))
+            if c.get("spdr_rate") is not None and c["spdr_rate"] not in cp.SPDR_RATES:
+                out.append("%s: %s" % (where, SPDR_RATE_WRONG))
             if c.get("encryption") in ("clear", None):
                 out.append("%s: %s" % (where, SPDR_NO_KEY))
         if c.get("mode") in cp.DIGITAL:
@@ -564,7 +617,9 @@ def problems(lists):
             if c.get("group_list") and c["group_list"] not in group_numbers:
                 out.append("%s: RX Group List %s is not in the RX Group Lists." % (where, c["group_list"]))
             e = c.get("encryption")
-            if e not in ("clear", None) and not (
+            if e == cp.DAMAGED:
+                out.append("%s: %s" % (where, KEY_DAMAGED_SPDR if c["mode"] == "SPDR" else KEY_DAMAGED))
+            elif e not in ("clear", None) and not (
                     isinstance(e, str) and e.startswith("key ") and e[4:].isdigit() and 1 <= int(e[4:]) <= cp.KEYS):
                 out.append("%s: The Encryption setting is not correct." % where)
 
@@ -608,7 +663,7 @@ def _channel(number, name, mhz, mode, wide=False, power=cp.POWER_TOP, tx_mhz=Non
              "power_level": power, "wide": wide, "rx_only": rx_only, "talkaround": False,
              "rx_tone": tone, "tx_tone": tone,
              "colour_code": None, "timeslot": None, "contact": None, "group_list": None, "encryption": None,
-             "own_id": False, "tot": 0, "squelch": 0, "zone_skip": False, "admit": 0}
+             "own_id": False, "tot": 0, "squelch": 0, "zone_skip": False, "admit": 0, "spdr_rate": None}
     if mode == "DMR":
         entry.update(colour_code=1, timeslot=1, contact=1, group_list=1, encryption="clear", admit=2)
     entry["record"] = channel_record(entry, NEW_CHANNEL).hex()

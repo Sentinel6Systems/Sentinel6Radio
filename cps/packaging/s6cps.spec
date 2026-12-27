@@ -17,8 +17,10 @@ WINDOWS = sys.platform == "win32"
 if WINDOWS:                                              # libusb-1.0.dll from the package libusb-package
     import libusb_package
     binaries.append((str(libusb_package.get_library_path()), "."))
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, SPECPATH]
 from s6cps import __version__
+import release_firmware
+release_firmware.check(os.environ.get("S6_RELEASE"))       # one signed package for each Radio Type, or no build
 
 a = Analysis(
     [os.path.join(SPECPATH, "s6cps_entry.py")],

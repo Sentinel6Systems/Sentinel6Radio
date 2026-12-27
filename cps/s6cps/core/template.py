@@ -137,7 +137,7 @@ def revisions():
     out = {}
     for path in named_files():
         try:
-            out[name(path)] = json.loads(path.read_text(encoding="utf-8")).get("revision")
+            out[name(path)] = paths.read_json(path).get("revision")
         except (OSError, ValueError):
             continue
     return out
@@ -147,6 +147,7 @@ def all_revisions():
     """(name, revision, lists) of every revision of every Template on this computer:
     the saved ones and those kept in template-history/."""
     import re
+    from ..devices import tyt_og_template
     files = []
     for path in named_files():
         files.append((name(path), path))
@@ -161,8 +162,9 @@ def all_revisions():
             key = (name_, tpl["revision"])
             if key not in seen:
                 seen.add(key)
+                tyt_og_template.mark_damaged(tpl["channels"])       # as load() does
                 out.append((name_, tpl["revision"], lists_of(tpl)))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return out
 
@@ -179,25 +181,58 @@ def new(lists, source):
     return template
 
 
+def source_of(template):
+    """The radio or the backup that the lists came from, as a dict. Empty for a codeplug that came from
+    neither: its "source" is a text ("install"), or it has none."""
+    source = (template or {}).get("source")
+    return source if isinstance(source, dict) else {}
+
+
 def lists_of(template):
     return {kind: template[kind] for kind in KINDS}
 
 
 def load(path=None):
+    from ..devices import tyt_og_codeplug as cp, tyt_og_template
     path = file(path)
     if not path.exists():
         raise TemplateError("There is no saved codeplug. Read a radio. Then click Save Codeplug.")
     try:
-        template = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        template = paths.read_json(path)
+    except ValueError as e:
+        raise TemplateError("Unable to read the saved codeplug (%s). %s" % (path, e))
+    except OSError as e:
         raise TemplateError("Unable to read the saved codeplug (%s): %s" % (path, e))
     if template.get("format") != FORMAT or any(not isinstance(template.get(kind), list) for kind in KINDS):
         raise TemplateError("%s is not a Sentinel6 CPS codeplug file." % path)
+    settings = template.get("settings")
+    if isinstance(settings, dict):              # a file of CPS 1.5.0: Auto Night and "Automatic" are gone
+        settings.pop("auto_night", None)
+        for gone in ("classic_screen", "header_time", "time_zone", "local_time"):   # Main Screen, and the clock
+            settings.pop(gone, None)
+        if settings.get("backlight_mode") in (1, 2):
+            settings["backlight_mode"] = 0      # Squelch and Manual are gone: Auto
+        if settings.get("eco_level") in (2, 3, 4, 5):
+            settings["eco_level"] = 1           # Batt Saver: Med and High are gone, they are On
+        if settings.get("scan_step") in (1, 16, 17, 18, 19):
+            settings["scan_step"] = 0           # 60, 20, 15, 10 and 6 ms are gone: Standard
+        if settings.get("display_mode") == 0:
+            settings["display_mode"] = 1        # Day, as the radio shows it
+        for knob in ("sb1_knob", "sb2_knob"):
+            if settings.get(knob) == 3:         # Talkgroup is gone: Unassigned
+                settings[knob] = 0
+        if settings.get("updown_short") == 2:   # Talkgroup / Squelch is gone: the standard, Zone Up/Down
+            settings["updown_short"] = 1
+    tyt_og_template.mark_damaged(template["channels"])
+    for c in template["channels"]:              # a file of CPS 1.5.0 has no SPDR Rate: 1600
+        c.setdefault("spdr_rate", cp.SPDR_RATE_NEW if c.get("mode") == "SPDR" else None)
     return template
 
 
 def save(template, path=None, now=None):
     """Save as the next revision. The revision before it goes to template-history/."""
+    from ..devices import tyt_og_template
+    tyt_og_template.settle_damaged(template["channels"])
     path = file(path)
     inside = paths.home().resolve() in path.resolve().parents       # only our own folders are made private
     if inside:

@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Sentinel6 Systems
 """Offline tests for Phase 2: backup, listing, roster. No radio, no USB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import hashlib
 import struct
 import sys

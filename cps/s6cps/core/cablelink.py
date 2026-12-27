@@ -3,12 +3,20 @@
 """The link to a radio on a serial programming cable: DM32 and DB25.
 
 A cable shows only itself on USB. Which radio is on it, and if there is one, is known only
-from the answer to one question, ask(). The question is sent one time and never in a loop: the
-cable's data line is also the PTT line of these radios.
+from the answer to one question, ask(). The cable's data line is also the PTT line of these radios, so a
+radio that said what it is gets nothing more than that question, and only detect.has_changed() repeats it.
 
 The commands are those of the UV390 (gate._WriteLink). Different here: the port is opened with
-DTR and RTS off, an address of the codeplug gets the offset of the Radio Type, a block goes in
+RTS on and DTR off, an address of the codeplug gets the offset of the Radio Type, a block goes in
 large pieces, and a restart cannot be seen on USB.
+
+What can be on the cable, and how the program knows:
+- Sentinel6 firmware: it answers the question with its radio information.
+- the maker's update mode: it answers the first byte of the question with 06. Nothing more is sent.
+- the maker's firmware: it does not answer the question. Then its own search word is sent
+  (maker_firmware()); it changes nothing in the radio. After its answer nothing more is sent.
+- off, no radio, or the chip's start program: no answer. The start program listens only for about
+  50 ms after power-on, and the program never sends its start bytes.
 """
 
 import hashlib
@@ -22,12 +30,19 @@ QUESTION = b"R" + bytes([oglink.AREA_RADIO_INFO]) + struct.pack(">LH", 0, 64)
 LOADER_ANSWER = 0x06                # the DM32's update mode takes the first byte as its own start signal
 INFO = "<LL16s16sLHL16s"            # version, type, revision, build time, flash id, features, clock, Hardware ID
 INFO_SIZE = struct.calcsize(INFO)
+GREETING = bytes.fromhex("02240003")     # the chip's start program sends this at each power-on, with every firmware
 INFO_VERSION = 5
 INFO_MOST = 256                     # a later version can be longer; more than this is not our answer
 FEATURE_LOCKED = 0x10               # wiped: the radio has no codeplug
 FEATURE_WRITTEN = 0x20              # a codeplug block was written since the radio started
 
+# RTS on, DTR off, set before the port is open. A DM32 on its cable is heard only this way
+# (measured); with both lines on, as a serial library opens a port, no byte comes back.
+RTS, DTR = True, False
+SETTLE_SECONDS = 0.5                # after the port is open: an adapter can put a false byte on the line
 ANSWER_SECONDS = 1.0
+REST_SECONDS = 1.5                  # silence between two different questions (measured: with less, the maker's firmware can miss one)
+ROUNDS = 2                          # one lost answer is not "no radio"
 STORE_SECONDS = 5.0                 # the longest wait for "erase and write the block", and for a key
 RESTART_SECONDS = 4.0               # nothing is sent while the radio starts
 RESTART_TRIES = 10
@@ -41,6 +56,14 @@ NOT_RECOGNIZED = ("Radio not recognized", "This radio does not have Sentinel6 fi
 UPDATE_MODE = ("Radio in Firmware Update mode", "Turn the radio off, then turn it on.")
 
 
+def maker_firmware_text(maker):
+    """The UV390's text with the maker's name."""
+    return ("Radio with %s firmware" % maker,
+            "This radio has %s firmware. To use it with Sentinel6 CPS, install the Sentinel6 firmware: "
+            "click Install Sentinel6 Firmware. To keep the %s firmware, use the %s software to "
+            "program this radio." % (maker, maker, maker))
+
+
 class NoAnswer(oglink.LinkError):
     """Nothing came back: no radio on the cable, or the radio is off."""
 
@@ -51,6 +74,15 @@ class NotRecognized(oglink.LinkError):
 
 class UpdateMode(oglink.LinkError):
     """A DM32 in the update mode of its maker."""
+
+
+class MakerFirmware(oglink.LinkError):
+    """A radio with the firmware of its maker. `radio`: the Radio Type that has this firmware."""
+
+    def __init__(self, radio):
+        self.radio = radio
+        self.headline, self.advice = maker_firmware_text(radio.maker[0])
+        super().__init__("%s. %s" % (self.headline, self.advice))
 
 
 @dataclass
@@ -73,34 +105,63 @@ class Info:
         return bool(self.features & FEATURE_WRITTEN)
 
 
-def open_port(port):
-    """The serial port of a cable, with DTR and RTS off."""
+_held = None                        # the link that stays open between the questions of detect.has_changed()
+
+
+def held(port, open_cable):
+    """The link that stays open while the window is in front. Some adapters stop after many open and close
+    cycles. The caller has detect.RADIO_LOCK."""
+    global _held
+    if _held is None or _held.port != port:
+        let_go()
+        link = open_cable(port)
+        link.port = port
+        _held = link
+    return _held
+
+
+def let_go():
+    """Close it: for a command (open_port), or for a different program."""
+    global _held
+    link, _held = _held, None
+    if link is not None:
+        link.close()
+
+
+def open_port(port, pause=time.sleep):
+    """The serial port of a cable, with RTS on and DTR off from the first moment."""
+    let_go()
     try:
         import serial
     except ImportError:
         raise oglink.LinkError("The serial library (pyserial) is not installed.")
     try:
         s = serial.Serial(None, 115200, timeout=ANSWER_SECONDS, write_timeout=3, exclusive=True)
-        s.dtr = s.rts = False       # before the port is open: neither line is set by us
+        s.rts, s.dtr = RTS, DTR     # before the port is open, so that opening makes no other level
         s.port = port
         s.open()
+        pause(SETTLE_SECONDS)
+        s.reset_input_buffer()      # what came in before the question is not an answer
         return s
     except Exception as e:
         raise oglink.LinkError("Unable to open %s: %s" % (port, e))
 
 
 def unit_of(hardware_id):
-    """The Hardware ID as a Radio Profile holds it, or None: all 00 or all FF is no ID."""
-    if hardware_id in (bytes(16), b"\xff" * 16):
+    """The Hardware ID as a Radio Profile holds it, or None: 16 equal bytes are no ID."""
+    if len(set(hardware_id)) == 1:
         return None
     return hashlib.sha256(hardware_id).hexdigest()[:12]
 
 
 class CableLink(gate._WriteLink):
+    looks_at_screen = False     # this firmware keeps the session as one mark, not as a screen
+
     def __init__(self, port, connection=None):
         """`connection` stands in for the serial port in the offline tests."""
         super().__init__(port, connection=open_port(port) if connection is None else connection)
-        self.info = None
+        self.info, self._heard = None, b""
+        self.canceled = lambda: False       # True: find() sends nothing more
 
     # -- who are you ----------------------------------------------------------
 
@@ -126,6 +187,71 @@ class CableLink(gate._WriteLink):
         self.info = Info(radio, revision, built, features, clock, hardware_id, unit_of(hardware_id))
         return self.info
 
+    def was_turned_on(self):
+        """True: the greeting of the chip's start program came in. Only listens; nothing is sent."""
+        try:
+            n = self.s.in_waiting
+        except Exception as e:
+            raise oglink.LinkError("The connection to the radio stopped: %s" % e)
+        self._heard = (self._heard + (self._some(n) if n else b""))[-INFO_MOST:]
+        found = GREETING in self._heard
+        if found:
+            self._heard = b""
+        return found
+
+    def wait_quiet(self, seconds=ANSWER_SECONDS):
+        """Wait until nothing comes in for this time. A question that is sent while the radio answers
+        can lock its data line until it is turned off. True: nothing came in at all."""
+        self.s.timeout = seconds
+        try:
+            for turn in range(5):
+                if not self._some(INFO_MOST):
+                    return turn == 0
+            return False
+        finally:
+            self.s.timeout = ANSWER_SECONDS
+
+    def maker_firmware(self):
+        """After no answer to ask(): the search word of the maker's firmware, one time. Returns the
+        Radio Type whose maker's firmware answered, or None. The word only asks for the model name."""
+        makers = [t for t in radio_types.TYPES.values() if t.link == radio_types.CABLE and t.maker]
+        for question in sorted({t.maker[1] for t in makers})[:1]:      # one word only, never a list of tries
+            self._send(question, "identify")
+            size = max(len(t.maker[2]) for t in makers if t.maker[1] == question)
+            answer = self._some(size)
+            if answer == bytes([LOADER_ANSWER]):    # the word has an R in it: the start signal of the update mode
+                raise UpdateMode("%s. %s" % UPDATE_MODE)
+            if len(answer) == size and not any(t.maker[2] == answer for t in makers):
+                answer += self._some(size)          # false bytes came before it
+            found = next((t for t in makers if t.maker[1] == question and t.maker[2] in answer), None)
+            if found:
+                self.wait_quiet()                   # false bytes can come after it, too
+            return found
+        return None
+
+    def find(self):
+        """ask(), and with no answer the one question to the maker's firmware; both ROUNDS times. Returns
+        Info, or raises NoAnswer, NotRecognized, UpdateMode or MakerFirmware."""
+        for turn in range(ROUNDS):
+            if turn:
+                self.wait_quiet(REST_SECONDS)
+            if self.canceled():
+                break
+            try:
+                return self.ask()
+            except NoAnswer:
+                pass
+            radio = self.maker_answers()
+            if radio is not None:
+                raise MakerFirmware(radio)
+        raise NoAnswer("%s. %s" % NO_ANSWER)
+
+    def maker_answers(self):
+        """After no answer to ask(): maker_firmware() with the necessary silence before it. A late answer: the
+        word is not sent, and the question comes again at the next turn."""
+        quiet = self.wait_quiet(REST_SECONDS)
+        return self.maker_firmware() if quiet and not self.canceled() else None
+
     def _some(self, n):
         try:
             return self.s.read(n)
@@ -137,6 +263,13 @@ class CableLink(gate._WriteLink):
         if self.info is None:
             raise oglink.LinkError("The radio is not identified.")
         return self.info.radio
+
+    def transmits(self):
+        """Not asked: this firmware ends a transmission by itself before the session starts."""
+        return False
+
+    def after_session(self):
+        """This firmware has no GPS output on the cable."""
 
     # -- read and write, with the addresses of the codeplug -------------------
 

@@ -51,7 +51,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import APP_NAME, __version__
-from . import fwlink, model, paths, usbscan
+from . import fwlink, model, oglink, paths, usbscan
 
 CHIP_SIZE = 0x1000000               # 16 MB
 PIECE = 1024
@@ -210,10 +210,10 @@ def take(name, usb_port=None, root=None, progress=None, open_link=None, size=CHI
             second = link.read(0, size, progress, size, size * 2, "Reading radio (2 of 2)")
         finally:
             link.end()
-    except OemError:
+    except (OemError, oglink.Canceled):
         raise
     except Exception as e:
-        raise OemError("Unable to read the radio: %s. %s" % (e, NOT_WRITTEN))
+        raise OemError("Unable to read the radio: %s. %s" % (str(e).rstrip("."), NOT_WRITTEN))
     finally:
         link.close()
     if progress:
@@ -243,8 +243,10 @@ def load(target):
     """The description of a saved backup, with its files checked against their checksums."""
     target = Path(target)
     try:
-        description = json.loads((target / DESCRIPTION).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        description = paths.read_json(target / DESCRIPTION)
+    except ValueError as e:
+        raise OemError("Unable to read the backup %s. %s" % (target, e))
+    except OSError as e:
         raise OemError("%s is not a backup of a radio with TYT firmware: %s" % (target, e))
     if description.get("format") != FORMAT:
         raise OemError("%s is not a backup of a radio with TYT firmware." % target)

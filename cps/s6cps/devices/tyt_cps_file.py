@@ -206,7 +206,8 @@ def _channel(number, name, r, rx, tx, contact_of, group_of):
              "power_level": POWER.get(r[30] & 3, cp.POWER_TOP), "wide": not digital and r[0] >> 2 & 3 != 0,
              "rx_only": bool(r[1] & 2), "talkaround": False, "rx_tone": None, "tx_tone": None,
              "colour_code": None, "timeslot": None, "contact": None, "group_list": None, "encryption": None,
-             "own_id": False, "tot": r[8] & 0x3F, "squelch": 0, "zone_skip": False}
+             "own_id": False, "tot": r[8] & 0x3F, "squelch": 0, "zone_skip": False,
+             "spdr_rate": None}
     if digital:
         entry.update(colour_code=r[1] >> 4, timeslot=2 if r[1] & 0x0C == 8 else 1,
                      contact=contact_of.get(struct.unpack_from("<H", r, 6)[0], 0), group_list=group_of.get(r[12], 0),
@@ -249,8 +250,6 @@ def settings(parts):
         out["welcome_1"], out["welcome_2"] = (name16(_text(g[i:i + 20])) for i in (0, 20))
     if at(0x2095) <= 3:
         out["backlight_timeout"] = at(0x2095) * 5       # 0: always on
-    if at(0x20AB) >> 3 <= 24:
-        out["time_zone"] = 64 + ((at(0x20AB) >> 3) - 12) * 4
     if at(0x2081) & 0x04:
         out["tx_beep"] = 1 if at(0x2081) >> 6 else 0    # the talk permit tone
     else:                                               # all tones off

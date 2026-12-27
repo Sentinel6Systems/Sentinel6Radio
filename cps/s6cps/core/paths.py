@@ -6,6 +6,7 @@ One folder, `Sentinel6CPS` in the user's home folder, unless the environment
 variable S6CPS_HOME names another. The same rule on Linux and Windows.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -28,11 +29,6 @@ def settings_file():
     return home() / "settings.json"
 
 
-def releases_file():
-    """Firmware releases learned from update packages (see devices.tyt_og.load_builds)."""
-    return home() / "firmware-releases.json"
-
-
 def make_private_dir(path):
     """Create a folder only its owner can open (no effect on Windows)."""
     path = Path(path)
@@ -42,6 +38,20 @@ def make_private_dir(path):
     except OSError:
         pass
     return path
+
+
+DAMAGED = "The file is empty or damaged."
+
+
+def read_json(path):
+    """The record in a JSON file. ValueError(DAMAGED) if the file is empty or damaged: that text can be shown."""
+    try:
+        found = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (ValueError, RecursionError):
+        found = None
+    if not isinstance(found, dict):
+        raise ValueError(DAMAGED)
+    return found
 
 
 def write_private(path, data):

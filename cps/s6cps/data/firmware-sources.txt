@@ -1,0 +1,5 @@
+# Sentinel6 CPS: where new firmware and new versions of Sentinel6 CPS come from.
+# One web address on each line. The addresses are tried in order, from the top.
+# Each file is used only if Sentinel6 Systems signed it.
+# To get the first list again, delete this file.
+https://github.com/Sentinel6Systems/Sentinel6Radio

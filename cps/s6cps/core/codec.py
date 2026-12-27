@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import paths
@@ -134,7 +135,7 @@ def _members(data):
                         got = f.read(FILE_MAX + 1)
                     if len(got) <= FILE_MAX:
                         yield info.filename, got
-    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError):
+    except (zipfile.BadZipFile, zlib.error, OSError, ValueError, RuntimeError, NotImplementedError):
         return
 
 

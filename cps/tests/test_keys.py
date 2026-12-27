@@ -3,6 +3,7 @@
 """Offline tests for Phase 6: the Encryption Keys, Write Keys and the ledger.
 No radio, no USB. The key values here are made up for the tests."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import json
 import stat
 import struct
@@ -164,7 +165,7 @@ class Rules(unittest.TestCase):
             path.write_text("not a keys file")
             with self.assertRaises(keys.KeysError) as e:
                 keys.import_file(path, "correct horse battery")
-            self.assertIn("Unable to read", str(e.exception))
+            self.assertEqual(str(e.exception), "The file is empty or damaged.")
             path.write_text("{}")
             with self.assertRaises(keys.KeysError) as e:
                 keys.import_file(path, "correct horse battery")
@@ -221,6 +222,7 @@ class WriteKeys(Home):
             if path.is_file():
                 self.assertNotIn(ONE.encode(), path.read_bytes().upper())
 
+        self.assertEqual([n for letter, n in self.radio.requests if letter == "C" and n < 7], [0, 6, 0, 5])
         self.radio.requests.clear()                                          # the radio has the keys now
         result = self.write()
         self.assertEqual((result.written, result.identical, self.sent()), ([], [1, 2], []))
@@ -241,7 +243,8 @@ class WriteKeys(Home):
         self.assertEqual([(k["key_id"], k["alias"], k["value"]) for k in table_["keys"]],
                          [(1, "Fleet", ONE), (2, "", TWO)])
         self.assertEqual(identity.radio_id, 1102)
-        self.assertEqual([r for r in self.radio.requests if r[0] in "XC"], [])   # reads only
+        self.assertEqual([r for r in self.radio.requests if r[0] in "XC" and r not in (("C", 0xC0), ("C", 7))],
+                         [("C", 0), ("C", 5)])                               # reads only, in one session
         self.assertEqual(words.keys_read(table_, identity), "Keys read from radio 1102: 2 keys.")
         self.assertEqual(keys.problems(table_), [])
 
@@ -367,7 +370,7 @@ class AesOnly(Home):
     def test_texts(self):
         self.assertEqual(keys.COLUMNS, ["Key", "Key Value", "Check Value", "Key Alias"])
         guide = (Path(words.__file__).parent.parent / "data" / "guide" / "USER-GUIDE.md").read_text(encoding="utf-8")
-        for gone in ("SPDR Rate", "Encryption Type", "MOTOTRBO", "Vertex", "TYT Basic", "General Settings"):
+        for gone in ("Encryption Type", "MOTOTRBO", "Vertex", "TYT Basic", "General Settings"):
             self.assertNotIn(gone, guide)
 
 

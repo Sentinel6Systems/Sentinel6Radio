@@ -3,10 +3,17 @@
 The result is one file that runs with no installation of Python or Qt:
 
 - Linux: `Sentinel6-CPS-<version>-x86_64.AppImage`
-- Windows: `Sentinel6-CPS-<version>.exe` (it must be built on Windows; 1.5.0 was built and started on Windows 10 (Tiny10 23H2), 2026-12-23)
+- Windows: `Sentinel6-CPS-<version>.exe` (it must be built on Windows; 1.5.0 was built and started on Windows 10 (Tiny10 23H2))
 
 After a build, copy the finished file to the folder `build` of the project. Keep only the newest file
 for each system there. Git ignores this folder.
+
+## The firmware in the program
+
+A program for a release holds one signed update package for each Radio Type: the same files as on the Releases page.
+Copy them to `s6cps/data/firmware` and give the folder with the files for the Releases page in `S6_RELEASE`.
+`release_firmware.py` compares them, and the build stops if one is missing, is there two times, or is a different file.
+A build with no update packages needs no `S6_RELEASE`: that program has no firmware in its list.
 
 ## Linux AppImage
 
@@ -82,9 +89,14 @@ Then, for each build, in the folder `s6cps` of the project:
 
 - Normal mode: the radio is a COM port. Windows 10 and 11 have the driver.
 - Firmware Update mode (USB ID 0483:df11): Windows gives the radio no driver that libusb can use.
-  Help > Set Up This Computer gives it the WinUSB driver of Windows (core/windows_setup.py). Tested on Windows 10 and 11,
-  2026-12-22; a UV390 5W was updated on Windows 11 with 1.3.74, with the setup from the update window.
+  Help > Set Up This Computer gives it the WinUSB driver of Windows (core/windows_setup.py). Tested on Windows 10 and 11:
+  a UV390 5W was updated on Windows 11 with 1.3.74, with the setup from the update window.
 - The .exe has no signature: Windows SmartScreen shows a warning at the first start.
+
+## Update Sentinel6 CPS
+
+A program from this folder can replace itself with a newer one (Help > Update Sentinel6 CPS, `s6cps/core/cps_update.py`).
+It needs the signature file of the newer program beside it on the Releases page: `<name of the program>.sig`.
 
 ## Licenses of what is in the package
 

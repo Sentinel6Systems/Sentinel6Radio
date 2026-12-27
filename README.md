@@ -25,8 +25,9 @@ for amateur radio as well.
 - **SPDR**: a more private form of DMR voice. It encrypts the voice, the source and
   destination IDs, the call type and the GPS position with AES-256. The Color Code,
   the time slot and the SPDR mark are sent in clear. It uses the open voice codec
-  Codec 2 at 1200 bits per second; that rate was chosen to provide redundancy. The
-  source is in this repository, so other firmware can add it.
+  Codec 2 at 1200, 1600, 2400 or 3200 bits per second; 1600 is the standard. At 3200
+  a call uses both time slots, and the screen shows SPDR+. The source is in this
+  repository, so other firmware can add it.
 - **AES-256** encryption for DMR and SPDR, with 12 key slots.
 - **Location**: the distance and bearing to the caller, on the screen during the
   call. The location is always encrypted on SPDR and never encrypted on DMR. You
@@ -52,6 +53,7 @@ for amateur radio as well.
 | Radio | Status |
 |---|---|
 | TYT MD-UV390 Plus, 5 W and 10 W | Available now |
+| Baofeng DM-32UV | Available now |
 
 More radios are planned: see the road map.
 
@@ -75,7 +77,6 @@ These are plans. They can change.
 
 | Plan | Version |
 |---|---|
-| Support for the Baofeng DM-32UV | Sentinel6 CPS 1.5.1 |
 | Support for the Radioddity DB25-D PRO, a mobile radio | Sentinel6 CPS 1.5.2 |
 | P25 Phase 1 and M17 | 1.6.0 |
 | A stand-alone repeater mode, for a radio on a hilltop | Later |
@@ -85,12 +86,14 @@ These are plans. They can change.
 - The Sentinel6 firmware is signed by Sentinel6 Systems. Sentinel6 CPS refuses a
   firmware package without a correct signature.
 - A backup of the radio is taken before each installation and each update.
-- You can put the firmware of the manufacturer back on the radio. For this you need
-  the firmware file of the manufacturer.
+- You can put the firmware of the manufacturer back on the radio. For a UV390 you
+  need the firmware file of the manufacturer. For a DM-32UV, the firmware comes from
+  the backup of the radio.
 
 ## Licences and responsibility
 
 The software and the firmware are separate works. Each folder has its own
-`LICENSE` and `THIRD-PARTY-NOTICES.md`. Commercial use is not permitted.
+`LICENSE` and `THIRD-PARTY-NOTICES.md`. The licence of each folder tells if
+commercial use is permitted.
 
 You are responsible for the correct use of your radio.

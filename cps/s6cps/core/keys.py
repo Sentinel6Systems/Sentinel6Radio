@@ -170,8 +170,10 @@ def import_file(path, passphrase):
     """Import Keys: the list in the file `path`. A key of an older type is left out."""
     path = Path(path)
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+        record = paths.read_json(path)
+    except ValueError as e:
+        raise KeysError(str(e))
+    except OSError as e:
         raise KeysError("Unable to read %s: %s" % (path, e))
     try:
         if record["kind"] != FILE_KIND or record["version"] != FORMAT or record["kdf"] != "pbkdf2-hmac-sha256":

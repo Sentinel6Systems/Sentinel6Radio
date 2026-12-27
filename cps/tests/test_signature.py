@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Sentinel6 Systems
 """Offline tests for the signature of an update package. The key of these tests is made up."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import json
 import shutil
 import subprocess

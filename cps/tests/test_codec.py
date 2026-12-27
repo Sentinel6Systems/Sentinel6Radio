@@ -3,6 +3,7 @@
 """The voice codec file and the update package with no codec in it. All bytes
 here are made up: no file of a radio manufacturer is in the tests."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import hashlib
 import io
 import json

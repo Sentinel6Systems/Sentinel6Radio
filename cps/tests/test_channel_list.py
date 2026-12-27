@@ -4,6 +4,7 @@
 hover text, the badge alone in the Type column, each column as wide as its
 content, and No., Name and Type fixed at the left. No radio."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import os
 import sys
 import unittest
@@ -16,7 +17,7 @@ from s6cps.ui import template_form as form                # noqa: E402
 from s6cps.ui import theme                                # noqa: E402
 from test_backup import made_up_image                      # noqa: E402
 
-APPROVED = ["No.", "Name", "Type", "RX (MHz)", "TX (MHz)", "CC", "TS", "Contact", "Key", "RX Tone",
+APPROVED = ["No.", "Name", "Type", "RX (MHz)", "TX (MHz)", "CC", "TS", "Contact", "Key", "Rate", "RX Tone",
             "TX Tone", "BW (kHz)", "RX Only", "Talkaround", "Admit", "Power", "Squelch", "TOT", "Zone Skip"]
 
 
@@ -108,6 +109,85 @@ class ChannelWindowEdge(unittest.TestCase):
             self.assertTrue(theme.mode_colour(theme.NIGHT, t), t)
 
 
+class DamagedKey(unittest.TestCase):
+    """The Channel window of a channel whose key byte means nothing: it shows Damaged, and only the
+    user's choice changes that."""
+
+    def setUp(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from s6cps.ui.qt import QtWidgets
+            from s6cps.ui.template_page import ChannelDialog
+        except ImportError:
+            self.skipTest("Qt (PySide6 or PyQt6) is not installed")
+        self.qt = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        lists = tp.from_image(made_up_image())
+        entry = next(c for c in lists["channels"] if c["mode"] == "DMR")
+        entry["encryption"] = tp.cp.DAMAGED
+        self.window = ChannelDialog(None, entry, lists, lambda e: None, theme.DAY)
+        self.addCleanup(self.window.deleteLater)
+
+    def test_it_stays_until_the_operator_selects(self):
+        box = self.window.encryption
+        self.assertEqual(box.currentText(), "Damaged")
+        self.assertEqual(self.window.read()["encryption"], tp.cp.DAMAGED)
+        self.window.type.setCurrentText("SPDR")                     # an SPDR channel has no Off: no key by itself
+        self.assertEqual(box.currentText(), "Damaged")
+        self.assertEqual(self.window.read()["encryption"], tp.cp.DAMAGED)
+        self.window.type.setCurrentText("DMR")
+        self.assertEqual(self.window.read()["encryption"], tp.cp.DAMAGED)
+        box.setCurrentText("Off")
+        self.assertEqual(self.window.read()["encryption"], "clear")
+        box.setCurrentText("Key 4")
+        self.assertEqual(self.window.read()["encryption"], "key 4")
+
+
+class ToneLists(unittest.TestCase):
+    """RX Tone and TX Tone are lists, in the Channel window and in the cells of the Channels list."""
+
+    def setUp(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from s6cps.ui.qt import QtWidgets
+            from s6cps.ui.template_page import ChannelDialog
+        except ImportError:
+            self.skipTest("Qt (PySide6 or PyQt6) is not installed")
+        self.qt = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        self.combo_class, self.dialog = QtWidgets.QComboBox, ChannelDialog
+        self.lists = tp.from_image(made_up_image())
+        self.entry = next(c for c in self.lists["channels"] if c["mode"] == "FM")
+
+    def window(self, entry):
+        window = self.dialog(None, entry, self.lists, lambda e: None, theme.DAY)
+        self.addCleanup(window.deleteLater)
+        return window
+
+    def test_the_channel_window(self):
+        window = self.window(self.entry)
+        for box, field in ((window.rx_tone, "rx_tone"), (window.tx_tone, "tx_tone")):
+            self.assertIsInstance(box, self.combo_class)
+            self.assertFalse(box.isEditable())
+            self.assertEqual([box.itemText(i) for i in range(box.count())], form.TONES)
+            self.assertEqual(window.read(), self.entry)
+            box.setCurrentText("DCS 023I")
+            self.assertEqual(window.read()[field], "DCS 023I")
+            box.setCurrentText("None")
+            self.assertIsNone(window.read()[field])
+            box.setCurrentText(tp.cp.squelch_text(self.entry[field]))
+
+    def test_a_tone_that_is_not_in_the_list(self):
+        window = self.window(dict(self.entry, rx_tone="150.0 Hz", tx_tone="DCS 345N"))
+        self.assertEqual((window.rx_tone.currentText(), window.tx_tone.currentText()), ("CTCSS 150.0 Hz", "DCS 345N"))
+        self.assertEqual(window.rx_tone.count(), len(form.TONES) + 1)
+        window.type.setCurrentText("DMR")
+        window.type.setCurrentText("FM")
+        self.assertEqual((window.read()["rx_tone"], window.read()["tx_tone"]), ("150.0 Hz", "DCS 345N"))
+
+    def test_the_cells(self):
+        for column in ("RX Tone", "TX Tone"):
+            self.assertEqual(form.cell_choices(self.lists, self.entry, column), form.TONES)
+
+
 class OtherLists(unittest.TestCase):
     """Zones, Contacts and RX Group Lists follow the Channels list."""
 
@@ -138,4 +218,6 @@ class OtherLists(unittest.TestCase):
         self.assertEqual(len(modes), 3)
         self.assertIn("SPDR", modes)
         self.assertIn("DMR", modes)
+        plus = channels + [dict(base, number=4, mode="SPDR", spdr_rate=4)]
+        self.assertEqual(form.zone_modes({"channels": [4, 2]}, plus), ["SPDR", "SPDR+"])
         self.assertEqual(form.zone_modes({"channels": [1, 1, 1]}, channels), [form.mode_badge(channels[0])])

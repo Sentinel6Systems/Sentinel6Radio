@@ -3,6 +3,7 @@
 """Zones: the limits (32 channels in a zone, 16 zones), the zone picker and
 Add to Zone. No radio and no file."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import copy
 import os
 import sys

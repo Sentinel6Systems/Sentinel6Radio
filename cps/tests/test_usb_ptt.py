@@ -3,6 +3,7 @@
 """Offline tests for Radio > Debug > USB PTT and Battery (CPS 1.3.41, firmware 1.3.43).
 No radio, no USB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import os
 import struct
 import sys

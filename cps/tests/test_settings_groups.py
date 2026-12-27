@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Sentinel6 Systems
 """The 7 groups of the settings, each a view in the tree."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import os
 import sys
 import unittest
@@ -12,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from s6cps.devices import tyt_og_settings as st                            # noqa: E402
 
 GROUPS = {
-    "Display": ["Display Mode", "Auto Night Display", "Day Brightness", "Night Brightness", "Timeout Brightness",
-                "Backlight Mode", "Backlight Timeout", "Screen", "Text Size", "Main Screen", "Volume Indicator",
+    "Display": ["Display Mode", "Day Brightness", "Night Brightness", "Timeout Brightness",
+                "Backlight Mode", "Backlight Timeout", "Screen", "Text Size", "Volume Indicator",
                 "Volume Indicator Color", "LED Indicator", "Contact Display Order", "Last Talker Time",
                 "Welcome Text, Line 1", "Welcome Text, Line 2"],
     "Sound": ["Key Beep", "Beep Volume", "TOT Beep", "TX Beep", "RX Beep", "Talker Beep", "Talk Permit Delay",
@@ -21,9 +22,9 @@ GROUPS = {
     "Transmit and Receive": ["TX Inhibit", "PTT Latch", "Private Calls", "VHF Squelch", "UHF Squelch", "CC Filter",
                              "TS Filter", "Analog Filter", "DMR Filter Time", "DMR CRC Check"],
     "Scan": ["Scan Mode", "Scan Delay", "Scan Dwell Time", "Scan at Power-On"],
-    "Time and Location": ["Time in Header", "Time Zone", "Local Time", "GPS", "Units", "Coordinate Format", "Bearing",
+    "Time and Location": ["GPS", "Units", "Coordinate Format", "Bearing",
                           "Send Position on DMR"],
-    "Power and Battery": ["Auto Power Off", "Auto Power Off, RX Resets Time", "Battery Saver Level",
+    "Power and Battery": ["Auto Power Off", "Auto Power Off, RX Resets Time", "Batt Saver",
                           "Battery Voltage Correction", "Temperature Correction"],
     "Buttons and Keypad": ["Side Button 1, Short Press", "Side Button 1, Long Press", "Side Button 1, Hold + Knob",
                            "Side Button 2, Short Press", "Side Button 2, Long Press", "Side Button 2, Hold + Knob",

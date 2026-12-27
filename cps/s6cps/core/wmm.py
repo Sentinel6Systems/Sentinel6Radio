@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-BSD-3-Clause-NoCommercial
 # Copyright (C) 2026 Sentinel6 Systems
-"""The World Magnetic Model for the radio's Magnetic bearing (firmware 1.3.56, CPS-CONTRACT "Magnetic model").
+"""The World Magnetic Model for the radio's Magnetic bearing (firmware 1.3.56 and later).
 
 The model is NOAA NCEI / BGS's coefficient file (WMM.COF) and its official test values, both
 public domain. WMM2025 comes with this software (data/wmm). A newer model that this software
@@ -452,7 +452,7 @@ def _found_in(name, data, models, tests):
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 files = {info.filename: z.read(info) for info in z.infolist()
                          if not info.is_dir() and 0 < info.file_size <= FILE_MAX}
-        except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError):
+        except (zipfile.BadZipFile, zlib.error, OSError, ValueError, RuntimeError, NotImplementedError):
             return
         for member, got in files.items():
             if member.lower().endswith(".wmm") and member + ".cof" in files:

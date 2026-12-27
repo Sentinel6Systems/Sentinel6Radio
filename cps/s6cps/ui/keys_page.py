@@ -304,6 +304,9 @@ class KeysPage(QtWidgets.QWidget):
         self.message.setStyleSheet("color: %s;" % self.host.colours["RED" if problem else "DIM"])
 
     def refresh(self):
+        at = getattr(self.view, "editing", None)
+        if at is not None and self.view.cellWidget(*at) is not None:    # not into the list that comes now
+            self.view.cellWidget(*at).blockSignals(True)
         while self.holder.count():
             gone = self.holder.takeAt(0).widget()
             if gone is not None:
@@ -349,7 +352,7 @@ class KeysPage(QtWidgets.QWidget):
         view.click_timer.stop()
         self.close_cell()
         view.quiet_until = time.monotonic() + QtWidgets.QApplication.doubleClickInterval() / 1000
-        self.edit()
+        QtCore.QTimer.singleShot(0, self.edit)      # not inside the event of the list: as in the Channels list
 
     def edit_cell(self, row, column):
         """An editor in the cell: a line for the Key Value (only while Show Key
@@ -531,7 +534,9 @@ class KeysPage(QtWidgets.QWidget):
 
     def finished(self, kind, result, failure, sent=None):
         """The window: Read Keys or Write Keys ended. `sent`: the list that Write Keys sent."""
-        if failure:
+        if failure == words.CANCELED:               # Close at the question about the firmware
+            self.say(failure)
+        elif failure:
             self.say(("Read failed. " if kind == "read" and not failure.startswith("Read") else "") + failure, True)
         elif kind == "read":
             table_, identity = result

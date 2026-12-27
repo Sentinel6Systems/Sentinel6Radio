@@ -6,7 +6,7 @@ A radio is known by its unit fingerprint (a checksum of its factory data),
 not by its radio ID, which can be changed. The roster records for each unit
 whether it is a 5 W or a 10 W radio. That record is the dependable check
 against the wrong firmware image: the radios carry no hardware mark that
-tells the two apart (bench, 2026-12-11).
+tells the two apart.
 
 File: roster.json in the program's folder. Plain text, no key material.
 """
@@ -42,7 +42,13 @@ def load(path=None):
     path = Path(path) if path else paths.roster_file()
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8")).get("radios", {})
+    try:
+        radios = paths.read_json(path).get("radios", {})
+    except ValueError:
+        radios = None
+    if not isinstance(radios, dict):
+        raise ValueError("Unable to read the Radio Profile file. " + paths.DAMAGED)
+    return radios
 
 
 def save(radios, path=None):
@@ -172,10 +178,11 @@ def set_first_install(unit, on, path=None):
 
 
 @_one_at_a_time
-def set_restoring(unit, folder_name, version=None, path=None, fresh=None):
+def set_restoring(unit, folder_name, version=None, path=None, fresh=None, sent=None):
     """Restore to OEM Firmware has started for this radio (`folder_name`: its
     Pre-S6 Backup; `version`: the TYT firmware; `fresh`: for Factory Defaults,
-    the fingerprint of the radio's unit block) or, with None, the mark is
+    the fingerprint of the radio's unit block; `sent`: for a radio on a
+    programming cable, True when its firmware is complete) or, with None, the mark is
     removed. While the mark is there, a radio with TYT firmware can get the
     rest of the restore."""
     radios = load(path)
@@ -187,13 +194,15 @@ def set_restoring(unit, folder_name, version=None, path=None, fresh=None):
         radios[unit]["restoring"] = {"backup": folder_name, "tyt": version}
     else:
         radios[unit].pop("restoring", None)
+    if sent is not None and radios[unit].get("restoring"):
+        radios[unit]["restoring"]["sent"] = bool(sent)
     save(radios, path)
     return True
 
 
 @_one_at_a_time
-def note_restored(unit, version, path=None, today=None):
-    """Restore to OEM Firmware is done: the radio has TYT firmware `version` and
+def note_restored(unit, version, path=None, today=None, maker="TYT"):
+    """Restore to OEM Firmware is done: the radio has the firmware `version` of its maker and
     the keys of its Pre-S6 Backup, or no keys (Factory Defaults). The record of
     Sentinel6 keys is removed."""
     radios = load(path)
@@ -202,7 +211,7 @@ def note_restored(unit, version, path=None, today=None):
     entry = radios[unit]
     for name in ("restoring", "first_install", "keys", "keys_written", "new_radio_id"):
         entry.pop(name, None)
-    entry["firmware_version"] = "TYT " + version
+    entry["firmware_version"] = ("%s %s" % (maker, version)).strip()
     entry["firmware_read"] = (today or date.today()).isoformat()
     entry["template_revision"] = NOT_SAVED          # the codeplug of the Pre-S6 Backup: not a saved revision
     entry.pop("template_name", None)

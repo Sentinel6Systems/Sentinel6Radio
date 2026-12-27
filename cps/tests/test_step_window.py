@@ -3,12 +3,14 @@
 """The step window: step 1 is Confirm, and Write has the
 same window, with the steps of the write gate. No radio, no USB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import inspect
 import os
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -61,12 +63,9 @@ class GateSteps(Bench):
 
 class Texts(unittest.TestCase):
     def test_the_write_question(self):
-        headline, lines, go = words.write_question(RADIO, save=(13, "Fleet", False), set_clock=True)
+        headline, lines, go = words.write_question(RADIO, save=(13, "Fleet"), set_clock=True)
         self.assertEqual((headline, go), ("Write the codeplug to radio 1102 (A)?", "Write"))
         self.assertIn("The changes are saved first, as revision 13 of Fleet.", lines)
-        _, replaces, _ = words.write_question(RADIO, save=(13, "Fleet", True), set_clock=False)
-        self.assertIn("The codeplug is saved first, as revision 13 of Fleet. It replaces the saved codeplug.", replaces)
-        self.assertEqual(words.NAME_BEFORE_WRITE, "Name the codeplug. It is saved before the Write.")
         self.assertIn("The radio's clock is set from this computer's clock.", lines)
         self.assertEqual(lines[-1], words.WRITE_CARE)
         _, lines, _ = words.write_question(RADIO, save=None, set_clock=False)
@@ -121,6 +120,10 @@ class Window(unittest.TestCase):
         self.assertFalse(box.bar.isVisible())
         self.assertIsNone(box.worker)
         self.assertEqual(self.called, [])                                  # nothing goes to the radio yet
+
+    def test_the_window_is_wide_enough_for_its_text(self):
+        box = self.write_window()
+        self.assertGreaterEqual(box.minimumWidth(), box.minimumSizeHint().width())
 
     def test_the_buttons_at_the_bottom_right(self):
         box = self.write_window()
@@ -250,9 +253,23 @@ class Commands(unittest.TestCase):
             from s6cps.ui import app
         except ImportError:
             self.skipTest("Qt (PySide6 or PyQt6) is not installed")
-        for name in ("choose_update", "choose_install", "choose_restore_tyt", "resume_restore_tyt",
-                     "choose_recover", "start_write"):
+        for name in ("choose_update", "choose_install", "restore_window", "choose_recover", "start_write"):
             source = inspect.getsource(getattr(app.Window, name))
             self.assertNotIn("self.confirm(", source, name)
             self.assertNotIn("question_box(", source, name)
             self.assertIn("confirm=", source, name)
+
+    def test_the_radio_page_after_a_restore(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from s6cps.ui import app
+        except ImportError:
+            self.skipTest("Qt (PySide6 or PyQt6) is not installed")
+        for successful in (True, False):
+            window, views = mock.Mock(), []
+            window.show_view = views.append
+            with mock.patch.object(app, "UpdateDialog", lambda *a, **k: mock.Mock(successful=successful)), \
+                    mock.patch.object(app.words, "restore_tyt_name", lambda i: "radio 1"):
+                app.Window.restore_window(window, None, ("resume", "x", False), ("Headline", "Text.", "Restore"))
+            window.watcher.check_again.assert_called_once_with()
+            self.assertEqual(views, ["radio"] if successful else [])

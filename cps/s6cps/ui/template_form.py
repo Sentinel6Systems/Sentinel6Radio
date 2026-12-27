@@ -22,6 +22,7 @@ FROM_RADIO = "From Radio"
 KEYS_MAX = 12                   # the radio has Key 1 to Key 12
 ENCRYPTION = [OFF] + ["Key %d" % n for n in range(1, KEYS_MAX + 1)]     # each channel names its own key
 ENCRYPTION_SPDR = ENCRYPTION[1:]                                        # an SPDR channel must have a key
+SPDR_RATES = list(cp.SPDR_RATES.values())           # "3200", "2400", "1600", "1200"
 POWER_VARIANT = ["5w"]          # the type of radio whose power levels the page shows (the page sets this)
 
 
@@ -73,6 +74,8 @@ MODE_OF = {"FM": "FM", "DMR": "DMR", "SPDR": "SPDR"}
 CALL_TYPES = ["Group Call", "Private Call", "All Call"]
 CALL_TYPE_OF = {text: value for value, text in cp.CALL_TYPE.items()}
 BANDWIDTHS = ["12.5", "25"]
+# None, the CTCSS tones, the DCS codes (N, normal), the DCS codes (I, inverted): the order of the radio's menu.
+TONES = [cp.squelch_text(t) for t in [None] + cp.CTCSS_TONES + ["DCS %s%s" % (c, way) for way in "NI" for c in cp.DCS_CODES]]
 ADMIT = ["Always", "Channel Free", "Color Code Free"]         # the values 0, 1, 2 of the channel record
 ADMIT_NEW = {"FM": 0, "DMR": 2, "SPDR": 2}                               # an imported channel
 
@@ -97,7 +100,7 @@ class FormError(Exception):
 # -- what the tables show ------------------------------------------------------
 
 CHANNEL_COLUMNS = ["No.", "Channel Name", "Channel Type", "RX Frequency (MHz)", "TX Frequency (MHz)",
-                   "Color Code", "Time Slot", "Contact", "Encryption", "RX Tone", "TX Tone",
+                   "Color Code", "Time Slot", "Contact", "Encryption", "SPDR Rate", "RX Tone", "TX Tone",
                    "Bandwidth (kHz)", "RX Only", "Talkaround", "Admit Criteria", "Channel Power", "Squelch", "Time-Out Timer",
                    "Zone Scan Skip"]
 # The Channels list shows short column titles; the full name is the hover text of the title.
@@ -105,13 +108,14 @@ CHANNEL_COLUMNS = ["No.", "Channel Name", "Channel Type", "RX Frequency (MHz)", 
 CHANNEL_TITLES = {
     "No.": ("No.", "Channel Number"),
     "Channel Name": ("Name", "Channel Name"),
-    "Channel Type": ("Type", "Channel Type: FM (Analog, 25 kHz), FMN (Analog, 12.5 kHz), DMR (Digital) or SPDR"),
+    "Channel Type": ("Type", "Channel Type: FM (Analog, 25 kHz), FMN (Analog, 12.5 kHz), DMR (Digital), SPDR or SPDR+ (SPDR at 3200)"),
     "RX Frequency (MHz)": ("RX (MHz)", "RX Frequency (MHz)"),
     "TX Frequency (MHz)": ("TX (MHz)", "TX Frequency (MHz)"),
     "Color Code": ("CC", "Color Code"),
     "Time Slot": ("TS", "Time Slot"),
     "Contact": ("Contact", "Contact"),
     "Encryption": ("Key", "Encryption"),
+    "SPDR Rate": ("Rate", "SPDR Rate (bits per second)"),
     "RX Tone": ("RX Tone", "RX Tone"),
     "TX Tone": ("TX Tone", "TX Tone"),
     "Bandwidth (kHz)": ("BW (kHz)", "Bandwidth (kHz)"),
@@ -176,9 +180,10 @@ def channel_rows(channels):
             "%.5f" % c.rx_mhz if c.rx_mhz is not None else "?",
             "%.5f" % c.tx_mhz if c.tx_mhz is not None else "?",
             c.colour_code if digital else "-",
-            c.timeslot if digital else "-",
+            c.timeslot if digital and not cp.both_slots(c) else "-",
             (c.contact or NONE) if digital else "-",
             cp.privacy_text(c) if digital else "-",
+            rate_text(c.spdr_rate) if c.mode == "SPDR" else "-",
             "-" if digital else cp.squelch_text(c.rx_tone),
             "-" if digital else cp.squelch_text(c.tx_tone),
             "-" if digital else ("25" if c.wide else "12.5"),
@@ -189,13 +194,13 @@ def channel_rows(channels):
 
 
 def mode_badge(c):
-    """The text of the mode badge for a channel: FM (25 kHz), FMN (12.5 kHz), DMR or SPDR.
+    """The text of the mode badge for a channel: FM (25 kHz), FMN (12.5 kHz), DMR, SPDR or SPDR+ (3200).
     The badge shows the mode only:
     a Digital channel with a key is DMR; its key is in the Encryption column."""
     if isinstance(c, dict):
         c = as_channel(c)
     if c.mode == "SPDR":
-        return "SPDR"
+        return cp.spdr_badge(c)
     if c.mode in cp.DIGITAL:
         return "DMR"
     return "FM" if c.wide else "FMN"
@@ -221,11 +226,11 @@ def ranges(members):
     return ", ".join(parts) or NONE
 
 
-BADGE_ORDER = ("FM", "FMN", "DMR", "SPDR")
+BADGE_ORDER = ("FM", "FMN", "DMR", "SPDR", "SPDR+")
 
 
 def zone_modes(zone, channels):
-    """The mode badges of the channels in the zone, each once, in the order FM, FMN, DMR, SPDR."""
+    """The mode badges of the channels in the zone, each once, in the order of BADGE_ORDER."""
     by_number = {c["number"]: c for c in channels}
     found = {mode_badge(by_number[n]) for n in zone["channels"] if n in by_number}
     return [b for b in BADGE_ORDER if b in found]
@@ -325,29 +330,21 @@ def frequency(text, label):
     return round(value, 5)
 
 
-def tone_value(text, label):
-    """'None', 'CTCSS 88.5' or 'DCS 065N' to the value that a channel holds."""
-    words = text.upper().replace("HZ", " ").split()
-    wrong = FormError("The %s must be None, a CTCSS frequency (for example CTCSS 88.5) "
-                      "or a DCS code (for example DCS 065N)." % label)
-    if not words or words == ["NONE"]:
-        return None
-    if len(words) == 2 and words[0] == "DCS":
-        code, inverted = words[1].rstrip("NI"), words[1].endswith("I")
-        if len(code) != 3 or any(c not in "01234567" for c in code):
-            raise wrong
-        return "DCS %s%s" % (code, "I" if inverted else "N")
-    try:
-        value = float(words[-1].replace(",", "."))
-    except ValueError:
-        raise wrong
-    if len(words) > 2 or (len(words) == 2 and words[0] != "CTCSS") or not 60 <= value <= 260:
-        raise wrong
-    return "%.1f Hz" % value
+def tone_value(text):
+    """A line of the RX Tone or TX Tone list to the value that a channel holds."""
+    return None if text == NONE else text.removeprefix("CTCSS ")
 
 
 def encryption_value(text):
-    return "clear" if text == OFF else text.replace("Key ", "key ")
+    return {OFF: "clear", cp.DAMAGED_TEXT: cp.DAMAGED}.get(text) or text.replace("Key ", "key ")
+
+
+def rate_text(rate):
+    return cp.SPDR_RATES[cp.spdr_rate(rate)]
+
+
+def rate_value(text):
+    return next(n for n, t in cp.SPDR_RATES.items() if t == text)
 
 
 def channel_values(entry):
@@ -361,12 +358,13 @@ def channel_values(entry):
         "slot": str(c.timeslot if digital and c.timeslot else 1),
         "contact": c.contact if digital and c.contact else 0,
         "group_list": c.group_list if digital and c.group_list else 0,
-        "encryption": cp.privacy_text(c) if digital else OFF,
+        # An FM channel shows Off, but a damaged key byte below it is damaged again on DMR or SPDR.
+        "encryption": cp.privacy_text(c) if digital else cp.DAMAGED_TEXT if tp.record_damaged(entry) else OFF,
         "rx_tone": cp.squelch_text(None if digital else c.rx_tone),
         "tx_tone": cp.squelch_text(None if digital else c.tx_tone),
         "bandwidth": "25" if c.wide else "12.5",
         "power": power_shown(c.power_level), "tot": c.tot, "squelch": c.squelch,
-        "zone_skip": c.zone_skip, "admit": c.admit,
+        "zone_skip": c.zone_skip, "admit": c.admit, "spdr_rate": rate_text(c.spdr_rate),
     }
 
 
@@ -381,6 +379,7 @@ def channel_from(entry, values):
                admit=cp.admit(int(values.get("admit", new.get("admit", 0))), MODE_OF[values["type"]] != "FM"))
     new["name"] = values["name"].strip()
     new["mode"] = MODE_OF[values["type"]]
+    new["spdr_rate"] = rate_value(values["spdr_rate"]) if new["mode"] == "SPDR" else None
     new["rx_mhz"] = frequency(values["rx"], "RX Frequency")
     new["tx_mhz"] = frequency(values["tx"], "TX Frequency")
     new["rx_only"] = bool(values["rx_only"])
@@ -395,8 +394,8 @@ def channel_from(entry, values):
                 raise FormError(tp.SPDR_NO_KEY)
             new.update(own_id=False, tot=spdr_tot(new["tot"]))
     else:
-        new.update(rx_tone=tone_value(values["rx_tone"], "RX Tone"),
-                   tx_tone=tone_value(values["tx_tone"], "TX Tone"),
+        new.update(rx_tone=tone_value(values["rx_tone"]),
+                   tx_tone=tone_value(values["tx_tone"]),
                    wide=values["bandwidth"] == "25", squelch=int(values["squelch"]),
                    colour_code=None, timeslot=None, contact=None, group_list=None, encryption=None)
     return new
@@ -408,12 +407,12 @@ YES_NO = ["Yes", "No"]
 # The column, and the value of the channel form that it changes.
 CELL_FIELDS = {"Channel Name": "name", "Channel Type": "type", "RX Frequency (MHz)": "rx",
                "TX Frequency (MHz)": "tx", "Color Code": "colour_code", "Time Slot": "slot",
-               "Contact": "contact", "Encryption": "encryption",
+               "Contact": "contact", "Encryption": "encryption", "SPDR Rate": "spdr_rate",
                "RX Tone": "rx_tone", "TX Tone": "tx_tone", "Bandwidth (kHz)": "bandwidth",
                "RX Only": "rx_only", "Talkaround": "talkaround", "Admit Criteria": "admit",
                "Channel Power": "power", "Squelch": "squelch", "Time-Out Timer": "tot",
                "Zone Scan Skip": "zone_skip"}
-TYPED = ("name", "rx", "tx", "rx_tone", "tx_tone")
+TYPED = ("name", "rx", "tx")
 DIGITAL_ONLY = ("colour_code", "slot", "contact", "encryption")
 ANALOG_ONLY = ("rx_tone", "tx_tone", "bandwidth", "squelch")
 BOOLEANS = ("rx_only", "talkaround", "zone_skip")
@@ -433,14 +432,16 @@ def cell_choices(lists, entry, column):
     field = CELL_FIELDS.get(column)
     mode = entry["mode"]
     if (field is None or (field in DIGITAL_ONLY and mode not in cp.DIGITAL)
-            or (field in ANALOG_ONLY and mode in cp.DIGITAL)):
+            or (field in ANALOG_ONLY and mode in cp.DIGITAL) or (field == "spdr_rate" and mode != "SPDR")
+            or (field == "slot" and cp.both_slots(as_channel(entry)))):
         return None
     if field in TYPED:
         return TYPED
     picks = _picks(field, entry)
     if picks:
         return [text for _, text in picks]
-    return {"type": CHANNEL_TYPES, "slot": ["1", "2"], "bandwidth": BANDWIDTHS,
+    return {"type": CHANNEL_TYPES, "slot": ["1", "2"], "bandwidth": BANDWIDTHS, "spdr_rate": SPDR_RATES,
+            "rx_tone": TONES, "tx_tone": TONES,
             "encryption": ENCRYPTION_SPDR if mode == "SPDR" else ENCRYPTION,
             "contact": [NONE] + [choice_text(c) for c in lists["contacts"]]}.get(field, YES_NO)
 
@@ -474,7 +475,7 @@ def channel_cell(entry, column, text):
         values[field] = choice_number(text)
     else:
         values[field] = text
-    if field == "type" and text == "SPDR" and values["encryption"] not in ENCRYPTION_SPDR:
+    if field == "type" and text == "SPDR" and values["encryption"] == OFF:     # a damaged key stays damaged
         values["encryption"] = ENCRYPTION_SPDR[0]
     return channel_from(entry, values)
 
@@ -556,7 +557,7 @@ def add_channels(lists, rows, like=None, zone_name=""):
         entry = new_entry(lists, "channels", like)
         entry.update(name=row["name"].strip(), mode=row["mode"], rx_mhz=row["rx_mhz"], tx_mhz=row["tx_mhz"],
                      rx_only=bool(row["rx_only"]), talkaround=False, power_level=cp.POWER_TOP, squelch=0, zone_skip=False,
-                     admit=ADMIT_NEW[row["mode"]])
+                     admit=ADMIT_NEW[row["mode"]], spdr_rate=None)
         if row["mode"] == "DMR":
             entry.update(colour_code=row["colour_code"], timeslot=1, contact=0, group_list=0,
                          rx_tone=None, tx_tone=None)
@@ -763,7 +764,7 @@ RENUMBER = "Renumber in This Order"
 MOVE_ONLY_IN_ORDER = "To move channels, show them in channel number order. Click the No. heading."
 
 # The columns that a click on the heading sorts by; ties stay in channel number order.
-_TYPE_ORDER = {"FM": 0, "FMN": 1, "DMR": 2, "SPDR": 3}
+_TYPE_ORDER = {badge: n for n, badge in enumerate(BADGE_ORDER)}
 SORT_KEYS = {
     "No.": lambda c: 0,
     "Channel Name": lambda c: c["name"].casefold(),

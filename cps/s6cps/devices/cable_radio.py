@@ -10,7 +10,9 @@ The codeplug has the layout of the UV390. CableMemory gives the memory of these 
 - each other part is not read and is empty (0xFF), and cannot be written.
 """
 
-from ..core import cablelink, model, oglink
+import time
+
+from ..core import cablelink, model, oglink, steptime
 from ..core.gate import BLOCK
 from . import cable_keys, tyt_og, tyt_og_keywrap
 
@@ -21,6 +23,11 @@ OWN_KEYS = (0xE000, 0xF000)             # keys of RadioFoundry: read, never writ
 # the parts of the first 1 MB that hold the codeplug
 CODEPLUG = ((0x000000, 0x010000), (0x020000, 0x030000), (0x09B000, 0x0AF000))
 FIRST_MB = tyt_og.FIRST_MB
+# The blocks in the order of the question "which blocks are empty" (C C3)
+MAP_BLOCKS = tuple(at for start, end in CODEPLUG for at in range(start, end, BLOCK))
+MAP_BYTES = (len(MAP_BLOCKS) + 7) // 8
+MAP_HEAD = b"C\xc3" + bytes([1, len(MAP_BLOCKS)])
+MAP_SECONDS = 3.0
 
 
 def _gaps():
@@ -80,6 +87,33 @@ class CableMemory(cablelink.CableLink):
             else:
                 out += self._raw(where + at - start, n)
         return out
+
+    def calibration_page(self, place):
+        """The 4 KB of the maker's calibration at this place of the radio. Only read, to know the radio again."""
+        return self._raw(place, BLOCK)
+
+    def empty_blocks(self):
+        """The codeplug blocks that hold only 0xFF now, as the radio says: a set of addresses. An empty set =
+        read everything: no session, a refusal, no answer or a damaged one. The caller uses it for one reading
+        and does not keep it."""
+        if not self.session:
+            return set()
+        self.s.timeout = MAP_SECONDS
+        try:
+            self._send(MAP_HEAD[:2], "empty blocks")
+            answer = self._some(1)
+            if answer == b"-":
+                return set()
+            answer += self._some(len(MAP_HEAD) + 2 * MAP_BYTES - 1)
+        finally:
+            self.s.timeout = cablelink.ANSWER_SECONDS
+        bits, copy = answer[len(MAP_HEAD):][:MAP_BYTES], answer[len(MAP_HEAD) + MAP_BYTES:]
+        value = int.from_bytes(bits, "little")
+        if (answer[:len(MAP_HEAD)] != MAP_HEAD or len(copy) != MAP_BYTES or value >> len(MAP_BLOCKS)
+                or bytes(b ^ 0xFF for b in bits) != copy):
+            self.wait_quiet()               # what is left of the answer is not the answer to the next request
+            return set()
+        return {at for n, at in enumerate(MAP_BLOCKS) if value >> n & 1}
 
     def _key_block(self):
         """The key table of the radio, as a UV390 has it."""
@@ -151,31 +185,31 @@ def remove_keys(link, key_ids):
         link.store_typed_key(n, cable_keys.REMOVE, bytes(32))
 
 
-def identify(link, builds=None):
+def identify(link):
     """Ask the radio on a cable what it is. `link`: a CableMemory."""
-    info = link.ask()
+    info = link.find()
     key = info.radio.key
     ident = model.Identity(platform_code=info.radio.number, radio_type=info.radio.radio_type,
-                           variant_firmware=key, unit=info.unit, locked=info.locked)
+                           variant_firmware=key, unit=info.unit, locked=info.locked,
+                           gps=model.gps_of(info.features))
     ident.firmware_revision = tyt_og.text_field(info.revision)
     ident.firmware_built = tyt_og.text_field(info.built)
-    if ident.firmware_revision.startswith("S6-"):
+    if model.is_sentinel6(ident.firmware_revision):
         ident.firmware_version = ident.firmware_revision[3:]
-    builds = tyt_og.load_builds() if builds is None else builds
-    ident.firmware_confirmed = any(
-        (b["platform_code"], b["revision"], b.get("built")) == (info.radio.number, ident.firmware_revision,
-                                                                ident.firmware_built) for b in builds)
-    if not ident.firmware_confirmed:
-        ident.notes.append("This firmware (%s) is not a recognized release. It is possibly a development version."
-                           % (ident.firmware_built or "no build date"))
+    else:
+        ident.problems.append(model.NOT_SENTINEL6)
     if ident.unit is None:
         ident.notes.append("The factory data is empty. This radio has no Hardware ID.")
     if not ident.locked:
         head = link.read(oglink.AREA_FLASH, tyt_og.ADDR_RADIO_NAME, 12)
         ident.radio_name = tyt_og.text_field(head[:8]) or None
         ident.radio_id = tyt_og.unpack_digits(head[8:12])
+        ident.settings_layout = tyt_og.layout_mark(link)
         if ident.radio_id is None:
-            ident.problems.append("The radio has no Radio ID (the radio holds %s)." % head[8:12].hex())
+            # The usual state after the first install once a setting was changed on the radio. A Write
+            # that gives it a Radio ID is permitted (gate.run, gives_radio_id).
+            ident.no_radio_id = "The radio has no Radio ID (the radio holds %s)." % head[8:12].hex()
+            ident.problems.append(ident.no_radio_id)
     return ident
 
 
@@ -188,12 +222,15 @@ def backup_parts(link, full=False):
         raise BackupError("A full backup is not available for this radio.")
 
     def read_codeplug(report):
-        out = b""
+        out, began = b"", time.monotonic()
+        empty = link.empty_blocks()         # asked for each reading: the answer is of this moment
         while len(out) < FIRST_MB:
             _, end, where = link._part(len(out))
             n = end - len(out) if where is None else min(BLOCK, end - len(out))
-            out += link.read(oglink.AREA_FLASH, len(out), n)
+            out += b"\xff" * n if len(out) in empty else link.read(oglink.AREA_FLASH, len(out), n)
             report(len(out))
+        steptime.note("read the codeplug, %d of %d blocks empty" % (len(empty), len(MAP_BLOCKS)),
+                      time.monotonic() - began)
         return out
 
     return [
@@ -213,11 +250,13 @@ def gate_rules():
     return Rules(
         size=FIRST_MB,
         off_limits=(OWN_KEYS + ("Data of the firmware",),) + tuple((a, b, "Not used") for a, b in NOT_READ),
-        # The quick keys, and VFO A and VFO B: the radio gives its live VFO there, and it does not
+        # The quick keys, and the two VFO records (the second is not used): the radio gives its live VFO there, and it does not
         # take each record. They stay as they are and are not compared.
         always_kept=((0x7524, 0x7538), (0x7590, 0x7600)),
         parts=backup_parts,
         identify=identify,
         radio_time=radio_time,
+        marks=(tyt_og.KNOWN_MARK, tyt_og.NO_MARK),
         kind=model.CABLE,
+        verify_written_only=True,
     )

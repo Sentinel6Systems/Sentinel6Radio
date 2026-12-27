@@ -58,7 +58,7 @@ CUSTOM_TYPES = {1: "welcome picture", 2: "welcome tone", 3: "satellite data", 4:
 # 250 ms units (0 or 0xFF: 2 s), one byte 0. No block: each zone has the defaults.
 CUSTOM_SCAN = 11
 SCAN_SIZE = 416
-# The codeplug record (firmware 1.3.48/1.3.49, CPS-CONTRACT type 12 row): block type 12, exactly
+# The codeplug record (firmware 1.3.48 and later): block type 12, exactly
 # 48 bytes. Bytes 0-39 the Codeplug Name (ASCII, 0x00 padded), 40-43 the revision (uint32 LE),
 # 44-47 the save date as the number YYYYMMDD (uint32 LE, 0 = none). The radio shows the name and
 # the revision on its boot and About screens; the CPS shows all three on Read.
@@ -113,11 +113,12 @@ class Channel:
     timeslot: int = None        # DMR
     contact: int = None         # DMR: contact number, 0 = none
     group_list: int = None      # DMR: receive group list number, 0 = none
-    encryption: str = None      # DMR: "transmit key", "key 3", "clear"
+    encryption: str = None      # DMR, SPDR: "key 3", "clear" or DAMAGED
     own_id: bool = False        # DMR: the channel carries its own radio ID
     tot: int = 0                # Time-Out Timer in units of 15 s, 0 = off
     squelch: int = 0            # FM: 0 = the radio's own setting, 1..21 = 0 to 100 % in steps of 5
     zone_skip: bool = False     # left out of a scan of its zone
+    spdr_rate: int = None       # SPDR: 1 = 2400, 2 = 1600, 3 = 1200, 4 = 3200
     admit: int = 0              # Admit Criteria: 0 = Always, 1 = Channel Free, 2 = Color Code Free (DMR only)
 
 
@@ -221,19 +222,37 @@ def channel(number, r):
         if ch.mode == "SPDR":
             if not 1 <= ch.tot <= SPDR_TOT_MAX:
                 ch.tot = SPDR_TOT_MAX
+            ch.spdr_rate = spdr_rate(r[SPDR_RATE_BYTE])
         if ch.own_id:           # the byte at 41 belongs to that ID: the key of the channel is in another byte
-            e = r[OWN_ID_KEY_BYTE]
-            ch.encryption = "key %d" % (e - OWN_ID_KEY) if OWN_ID_KEY < e <= OWN_ID_KEY + KEYS else "clear"
+            ch.encryption = key_choice(own_id_key(r[OWN_ID_KEY_BYTE]))
         else:
-            e = r[41]
-            ch.encryption = "key %d" % e if 1 <= e <= KEYS else "clear"
+            ch.encryption = key_choice(r[41])
     return ch
 
 
-# Each encrypted channel names its own key: Key 1 to Key 12 (byte 41: 1 to 12, 0xFF Encryption
+def key_choice(byte):
+    """Byte 41 of a digital channel: "key 1" to "key 12", "clear", or DAMAGED for a byte that means nothing."""
+    if byte in (0, KEY_OFF):
+        return "clear"
+    return "key %d" % byte if byte <= KEYS else DAMAGED
+
+
+def own_id_key(byte):
+    """The key byte of a channel with its own Radio ID (byte 42), as byte 41 has it without that ID."""
+    if OWN_ID_KEY < byte <= OWN_ID_KEY + KEYS:
+        return byte - OWN_ID_KEY
+    return KEY_OFF if byte == OWN_ID_CLEAR else KEY_DAMAGED
+
+
+# Each encrypted channel names its own key: Key 1 to Key 12 (byte 41: 1 to 12, 0 or 0xFF Encryption
 # Off). A channel with its own Radio ID has its key in byte 42: 0xA1 to 0xAC are Key 1 to Key 12,
-# 0xAF is Encryption Off. Any other value reads as Encryption Off. There is no radio-wide TX Key.
+# 0xAF is Encryption Off. There is no radio-wide TX Key.
+# Any other value is DAMAGED: the channel possibly had a key, and the radio does not transmit on it.
+# The CPS never makes it Off by itself (that would make a private channel a clear one): the operator
+# selects Off or a key, and there is no Write before that.
 KEYS = 12
+KEY_OFF, KEY_DAMAGED = 0xFF, 0xFE       # 0xFE: as the firmware marks it (s6_shown.h)
+DAMAGED = "damaged"
 OWN_ID_KEY_BYTE, OWN_ID_KEY, OWN_ID_CLEAR = 42, 0xA0, 0xAF
 
 # Channel Type, byte 24: 0 Analog, 1 Digital, 2 SPDR (firmware 1.3.33). Any other value reads as Digital.
@@ -242,13 +261,32 @@ BYTE_OF_MODE = {mode: byte for byte, mode in MODE_OF_BYTE.items()}
 DIGITAL = ("DMR", "SPDR")       # both have the Color Code, Time Slot, Contact and RX Group List
 
 # An SPDR channel: a key is required (byte 41, Key 1 to Key 12), it has no Radio ID of its own
-# (byte 38 bit 0x80 is cleared). SPDR is 1200 only: a Write puts 3 in byte
-# 42, for a radio with firmware before 1.3.65, and the byte is not read. Its Time-Out Timer is 1 to 95 units (15 s to 1425 s):
+# (byte 38 bit 0x80 is cleared). Byte 42 is the SPDR Rate: 1 = 2400, 2 = 1600, 3 = 1200, 4 = 3200 (UV390
+# firmware 1.3.65 to 1.5.1 does not read it and uses 1200). Its Time-Out Timer is 1 to 95 units (15 s to 1425 s):
 # 0 and 96 to 255 read as 95, as the radio reads them.
 SPDR_RATE_BYTE = 42
-SPDR_RATE_1200 = 3
+SPDR_RATES = {4: "3200", 1: "2400", 2: "1600", 3: "1200"}         # in the order of the list
+SPDR_RATE_BOTH_SLOTS = 4        # 3200
+SPDR_RATE_NEW = 2               # 1600: a new SPDR channel, and any other value
+
+
+def spdr_rate(value):
+    """The SPDR Rate that a byte, or the value in a saved codeplug (None: it has no rate), stands for."""
+    return value if value in SPDR_RATES else SPDR_RATE_NEW
+
+
+def both_slots(c):
+    """An SPDR channel at 3200 uses both time slots. Its Time Slot is not shown; the stored one stays in the record."""
+    return c.mode == "SPDR" and spdr_rate(c.spdr_rate) == SPDR_RATE_BOTH_SLOTS
+
+
+def spdr_badge(c):
+    """The text of the mode badge of an SPDR channel: "SPDR+" at 3200, as on the radio."""
+    return "SPDR+" if both_slots(c) else "SPDR"
+
+
 SPDR_TOT_MAX = 95
-SPDR_TOT_DEFAULT = 4             # 60 s: a channel that becomes SPDR with the Time-Out Timer Off (operator)
+SPDR_TOT_DEFAULT = 4             # 60 s: a channel that becomes SPDR with the Time-Out Timer Off
 
 
 ADMIT_BYTE = 37                 # firmware 1.2.0 and later; firmware before it does not read the byte
@@ -272,10 +310,7 @@ def channels(image, leftovers=None):
     out = []
     for bank in range(CHANNEL_BANKS):
         base = ADDR_BANK_FIRST if bank == 0 else ADDR_BANK_OTHERS + (bank - 1) * BANK_SIZE
-        if image[base:base + 16] == b"\xff" * 16:    # never written: the radio reads it as 128 channels
-            if leftovers is not None:
-                leftovers["channels"] = leftovers.get("channels", 0) + CHANNELS_PER_BANK
-            continue
+        # 16 bytes 0xFF: 128 channels in use, or a bank that was never written. The records tell which.
         for i in in_use(image[base:base + 16]):
             at = base + 16 + i * CHANNEL_SIZE
             if not is_channel(image[at:at + CHANNEL_SIZE]):
@@ -322,9 +357,6 @@ def without_leftovers(image):
     im = bytearray(image)
     for bank in range(CHANNEL_BANKS):
         base = ADDR_BANK_FIRST if bank == 0 else ADDR_BANK_OTHERS + (bank - 1) * BANK_SIZE
-        if image[base:base + 16] == b"\xff" * 16:
-            im[base:base + 16] = bytes(16)             # never written: mark the whole bank unused
-            continue
         for i in in_use(image[base:base + 16]):
             at = base + 16 + i * CHANNEL_SIZE
             if not is_channel(image[at:at + CHANNEL_SIZE]):
@@ -454,6 +486,24 @@ CHANNEL_TYPE = {"FM": "FM", "DMR": "DMR", "SPDR": "SPDR"}
 CALL_TYPE = {"group": "Group Call", "private": "Private Call", "all call": "All Call"}
 
 
+# The tones that the CPS offers: the standard ANSI/TIA-603-E (March 2016), Table 2 (39 CTCSS tones) and
+# Table 4 (83 DCS codes). The radio has the signals of these 83 codes only (DCS_PACKED_DATA in AT1846S.c).
+# The menu of the radio (trx.c) has 11 more CTCSS tones, and DCS 345 in the place of 346: a channel with
+# one of these keeps it.
+CTCSS_TONES = ["%.1f Hz" % float(t) for t in """
+    67.0 69.3 71.9 74.4 77.0 79.7 82.5 85.4 88.5 91.5
+    94.8 97.4 100.0 103.5 107.2 110.9 114.8 118.8 123.0 127.3
+    131.8 136.5 141.3 146.2 151.4 156.7 162.2 167.9 173.8 179.9
+    186.2 192.8 203.5 210.7 218.1 225.7 233.6 241.8 250.3""".split()]
+DCS_CODES = """
+    023 025 026 031 032 043 047 051 054 065 071 072 073 074 114 115
+    116 125 131 132 134 143 152 155 156 162 165 172 174 205 223 226
+    243 244 245 251 261 263 265 271 306 311 315 331 343 346 351 364
+    365 371 411 412 413 423 431 432 445 464 465 466 503 506 516 532
+    546 565 606 612 624 627 631 632 654 662 664 703 712 723 731 732
+    734 743 754""".split()
+
+
 def squelch_text(tone):
     """'CTCSS 88.5 Hz', 'DCS 065N' or 'None' for a channel's tone."""
     if not tone:
@@ -461,19 +511,24 @@ def squelch_text(tone):
     return tone if tone.startswith("DCS ") else "CTCSS " + tone
 
 
+DAMAGED_TEXT = "Damaged"
+
+
 def privacy_text(c):
     e = c.encryption or "clear"
-    return "Off" if e == "clear" else e.replace("key ", "Key ")
+    return {"clear": "Off", DAMAGED: DAMAGED_TEXT}.get(e) or e.replace("key ", "Key ")
 
 
 def channel_details(c):
     """The fields of a channel that have no column of their own."""
     if c.mode in DIGITAL:
-        text = "Color Code %d, Time Slot %d, Contact %s, Encryption %s" % (
-            c.colour_code, c.timeslot, c.contact or "None", privacy_text(c))
+        text = "Color Code %d, %sContact %s, Encryption %s" % (
+            c.colour_code, "" if both_slots(c) else "Time Slot %d, " % c.timeslot, c.contact or "None", privacy_text(c))
     else:
         text = "Bandwidth %s kHz, RX Tone %s, TX Tone %s" % (
             "25" if c.wide else "12.5", squelch_text(c.rx_tone), squelch_text(c.tx_tone))
+    if c.mode == "SPDR":
+        text += ", SPDR Rate %s" % SPDR_RATES[spdr_rate(c.spdr_rate)]
     text += ", Channel Power %s" % power_text(c.power_level)
     if c.rx_only:
         text += ", RX Only"

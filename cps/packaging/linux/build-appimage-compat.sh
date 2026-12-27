@@ -17,6 +17,7 @@ docker build -t "$IMAGE" -f "$HERE/Dockerfile" "$HERE"
 
 # The source is read only; all results go to $BUILD, as the files of this user.
 docker run --rm --user "$(id -u):$(id -g)" \
+    ${S6_RELEASE:+-v "$S6_RELEASE:/release:ro" -e S6_RELEASE=/release} \
     -v "$ROOT:/src:ro" -v "$BUILD:/build" \
     -e S6_BUILD=/build -e S6_PYTHON=/opt/venv/bin/python -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
     "$IMAGE" sh /src/packaging/linux/build-appimage.sh

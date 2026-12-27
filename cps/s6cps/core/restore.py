@@ -247,6 +247,7 @@ class Ticket:
     about: dict
     tyt: TytFile
     backup_folder: object = None        # the backup of the radio with the Sentinel6 firmware, before the restore
+    not_in_mode: bool = False           # as in core.update.Ticket
 
 
 @dataclass

@@ -1,7 +1,7 @@
 # Third-party software
 
 Sentinel6 CPS has the BSD 3-clause licence with a fourth clause that forbids
-commercial use (see `LICENSE`), the same licence as the Sentinel6 firmware.
+commercial use (see `LICENSE`), the same licence as the Sentinel6 firmware for the UV390.
 The source needs the packages below. The packaged
 builds (the Linux AppImage and the Windows .exe) contain copies of them. Each
 package keeps its own licence.
@@ -15,6 +15,8 @@ package keeps its own licence.
 | libusb | The USB library that pyusb uses | LGPL-2.1-or-later | https://github.com/libusb/libusb |
 | PyInstaller bootloader | Starts the packaged build | GPL-2.0-or-later with the bootloader exception | https://github.com/pyinstaller/pyinstaller |
 | AppImage type 2 runtime (AppImage only) | Starts the AppImage | MIT | https://github.com/AppImage/type2-runtime |
+| RadioFoundry universal stub for the HR_C7000 (the RadioFoundry Authors), in `s6cps/data/helper`, not changed | The read program that the DM32 runs for the backup before an install | MIT, text in `licenses/program/RadioFoundry-MIT.txt` | - |
+| RadioFoundry `serial_loader.py` (the RadioFoundry Authors) | `s6cps/core/loaderlink.py` is written after it: the steps that send firmware to a DM32 | MIT, the same text | - |
 
 Qt and PySide6 are used as separate libraries and are not changed. The LGPL
 permits you to replace them: the source runs with the Qt for Python of your
@@ -57,9 +59,16 @@ The letters of the Sentinel6 Systems logo (s6cps/data/brand/) are outlines of
 Noto Sans, Copyright The Noto Project Authors, under the SIL Open Font
 License 1.1, which permits their use in a logo. No font file is included.
 
-## The Sentinel6 firmware
+## The Sentinel6 firmware for the DM32
 
-The Sentinel6 firmware is a separate work. It is not under the licence of
+This firmware is a separate work. It is made from RadioFoundry (the RadioFoundry
+Authors), which has the MIT licence. The parts that Sentinel6 Systems wrote or
+changed have the licence GPL-3.0-or-later. Its source, the list of its parts and
+their licence texts are in the folder `dm32` of the repository.
+
+## The Sentinel6 firmware for the UV390
+
+The Sentinel6 firmware for the UV390 is a separate work. It is not under the licence of
 Sentinel6 CPS. It is made from these projects (Help > About gives the same
 list):
 
@@ -77,6 +86,7 @@ list):
 | tiny-AES-c (kokke) | The AES-256 core | The Unlicense (public domain) |
 | DSD-FME Basic Privacy table (Copyright (C) 2010 DSD Author) | A table for two older encryption types; in the firmware, not used now | ISC |
 | Tables and steps for encrypted DMR voice, after DSD-FME (Copyright (C) 2010 DSD Author) | Error correction and frames of encrypted voice | ISC |
+| Terminus Font 4.49.1 (Copyright (C) 2020 Dimitar Toshkov Zhekov) | The letters of the screen: Sentinel6 Mono is made from it | SIL OFL 1.1 |
 | newlib, with the math library | The C library | BSD-style licences of its authors |
 | libgcc (GCC) | Support routines of the compiler | GPL-3.0 with the GCC Runtime Library Exception |
 
@@ -90,5 +100,5 @@ the radio manufacturer when the firmware is written to a radio.
 
 The OpenGD77 licence is the BSD 3-clause licence with a fourth clause: use of
 the source code or of binary releases for commercial purposes is forbidden.
-The Sentinel6 firmware is a derived work of the OpenGD77 family and has the
+The Sentinel6 firmware for the UV390 is a derived work of the OpenGD77 family and has the
 same licence, with that clause.

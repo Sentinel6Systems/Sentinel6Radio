@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Sentinel6 Systems
 """Import Channels: a list file of a repeater directory becomes channels."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import sys
 import unittest
 from pathlib import Path

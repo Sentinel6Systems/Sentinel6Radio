@@ -4,6 +4,7 @@
 view), Move Up / Move Down, a drag, and Renumber in This Order. Every move keeps
 each zone and each P1 on the same channels. No radio."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import copy
 import os
 import random
@@ -197,6 +198,125 @@ class OnTheList(unittest.TestCase):
         self.assertIsNone(p.channel_sort)
         p.sort_click(form.CHANNEL_COLUMNS.index("Color Code"))     # not a sort column
         self.assertIsNone(p.channel_sort)
+
+    def cell(self, column):
+        """The editor of a cell of the FM channel in the list."""
+        p, t, at = self.page, self.page.tables["channels"], form.CHANNEL_COLUMNS.index(column)
+        row = next(i for i, e in enumerate(p.shown("channels")) if e["mode"] == "FM")
+        t.selectRow(row)                                    # a click selects the row first
+        p.edit_cell(t, row, at)
+        return t.frozen.indexWidget(t.model().index(row, at)) if at < t.frozen.count else t.cellWidget(row, at)
+
+    def test_a_wrong_value_in_a_cell(self):
+        """The message opens after the event of the editor is done. Inside it, the program crashed
+        (CPS 1.5.0): the event loop of the message deletes the editor that Qt still works in."""
+        from s6cps.ui import template_page
+        p, said = self.page, []
+        p.show()
+        self.addCleanup(p.hide)
+
+        def warning(parent, title, text):
+            self.assertFalse(self.inside, "the message opened inside the event of the editor")
+            self.assertIsNone(p.tables["channels"].editing)
+            said.append(text)
+
+        def end(send, times):
+            self.inside = True
+            for one in send:
+                one()
+            self.inside = False
+            self.assertEqual(said, [])
+            self.qt.processEvents()
+            self.assertEqual(len(said), times)
+            said.clear()
+
+        with mock.patch.object(template_page.QtWidgets.QMessageBox, "warning", warning):
+            before = copy.deepcopy(p.template["channels"])
+            for column, text in (("Channel Name", ""), ("RX Frequency (MHz)", "abc"), ("TX Frequency (MHz)", "9999")):
+                box = self.cell(column)
+                box.setText(text)
+                end([box.editingFinished.emit, box.editingFinished.emit], 1)    # a line gives it more than one time
+                self.assertEqual(p.template["channels"], before)
+            for c in p.template["channels"]:            # a list: the channel has something else that is wrong
+                c["name"] = "BAD\u00e9"
+            before = copy.deepcopy(p.template["channels"])
+            for column, text in (("Channel Type", "DMR"), ("RX Tone", "DCS 023I"), ("TX Tone", "CTCSS 67.0 Hz"),
+                                 ("RX Only", "Yes"), ("Channel Power", "LO (500 mW)")):
+                box = self.cell(column)
+                end([lambda: box.activated.emit(box.findText(text))], 1)
+                self.assertEqual(p.template["channels"], before)
+
+    def names(self):
+        return {c["number"]: c["name"] for c in self.page.template["channels"]}
+
+    def test_a_command_ends_an_open_cell(self):
+        """A value that is typed and not entered counts for the command, in the right channel. CPS 1.5.0
+        saved it later with the old channel number: Ctrl+Up then lost the channel next to it."""
+        p = self.page
+        p.show()
+        self.addCleanup(p.hide)
+        number = next(c["number"] for c in p.template["channels"] if c["mode"] == "FM")
+        before = self.names()
+        self.cell("Channel Name").setText("NEWNAME")
+        p.move_channels(-1)
+        self.qt.processEvents()
+        self.assertEqual(self.names(), {**before, number - 1: "NEWNAME", number: before[number - 1]})
+        self.cell("Channel Name").setText("AGAIN")          # the list is drawn again: a radio is connected
+        p.refresh()
+        self.qt.processEvents()
+        self.assertEqual(self.names()[number - 1], "AGAIN")
+        self.cell("Channel Name").setText("LOST")           # a Read ends: not into the codeplug that was read
+        read = lists_with_zones()
+        p.take(copy.deepcopy(read), "test")
+        for c in read["channels"]:                          # (the same channel is not in it)
+            c["name"] = "READ %d" % c["number"]
+        self.qt.processEvents()
+        self.cell("Channel Name").setText("LOST")
+        p.take(copy.deepcopy(read), "test")
+        self.qt.processEvents()
+        self.assertEqual(p.template["channels"], read["channels"])
+
+    def test_a_command_does_not_start_with_a_wrong_value(self):
+        from s6cps.ui import template_page
+        p, before = self.page, self.names()
+        self.assertTrue(p.end_edit())                       # no cell is open
+        with mock.patch.object(template_page.QtWidgets.QMessageBox, "warning") as warning:
+            self.cell("RX Frequency (MHz)").setText("abc")
+            p.move_channels(-1)
+            self.assertFalse(warning.called)
+            self.qt.processEvents()
+            self.assertEqual(warning.call_count, 1)
+        self.assertEqual(self.names(), before)
+        self.assertTrue(p.end_edit())
+
+    def test_a_double_click_opens_the_window_after_its_event(self):
+        """Inside the event of the list, the program crashed when a radio that was connected, or a Read
+        that ended, replaced the list while the window was open."""
+        p, opened = self.page, []
+        with mock.patch.object(p, "open_form", lambda kind, *a, **k: opened.append(kind)):
+            for kind in ("channels", "zones", "contacts", "rx_group_lists"):
+                t = p.tables[kind]
+                if not t.rowCount():
+                    continue
+                t.selectRow(0)
+                t.itemDoubleClicked.emit(t.item(0, 1))
+                self.assertEqual(opened, [])
+                self.qt.processEvents()
+                self.assertEqual(opened, [kind])
+                opened.clear()
+
+    def test_a_tone_in_a_cell(self):
+        p = self.page
+        channel = lambda: next(c for c in p.template["channels"] if c["mode"] == "FM")
+        channel()["rx_tone"] = "150.0 Hz"                         # not in the list: shown and kept
+        box = self.cell("RX Tone")
+        self.assertEqual((box.currentText(), box.count()), ("CTCSS 150.0 Hz", len(form.TONES) + 1))
+        box.activated.emit(box.currentIndex())
+        self.qt.processEvents()
+        self.assertEqual(channel()["rx_tone"], "150.0 Hz")
+        box = self.cell("RX Tone")
+        box.activated.emit(box.findText("DCS 023I"))
+        self.assertEqual(channel()["rx_tone"], "DCS 023I")
 
     def test_a_sorted_row_is_the_right_channel(self):
         p = self.page

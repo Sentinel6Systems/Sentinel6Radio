@@ -3,6 +3,7 @@
 """Offline tests for Phase 3: the write gate, against a made-up radio that
 answers on the wire the way the firmware does. No radio, no USB."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import hashlib
 import os
 import struct
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from s6cps import actions                                  # noqa: E402
 from s6cps.core import backup, gate, model, oglink        # noqa: E402
 from s6cps.devices import tyt_og, tyt_og_codeplug as cp   # noqa: E402
+from s6cps.ui import words                                 # noqa: E402
 from test_backup import REGISTERS, UNIT, made_up_image       # noqa: E402
 
 JUNK = bytes.fromhex("67c07000a8a0aec028802aa02ce00000")
@@ -48,7 +50,14 @@ class FakeRadio:
         self.requests = []          # every request, as (letter, number)
         self.blocks_written = []
         self.restarts = 0
-        self.busy_screen = False
+        self.busy_screen = False    # the session: out of service
+        self.sessions = 0
+        self.gps, self.gps_before = "On", None      # the setting GPS; "NMEA": the start of a session turns it off
+        self.screens = []           # what is on the radio's own screen: "CPS", "lock" (the lock message)
+        self.locks_before_end = False   # True: a key is pressed with the keypad locked, in the last seconds
+        self.looks = []             # the requests that empty and read the picture
+        self.picture = "home"       # what the picture shows; "": empty
+        self.transmits = None       # a list: the answers to "do you transmit", one after the other
         self.corrupt_block = None   # address of a block that never takes the write
         self.dies_after = None      # stop answering after this many block writes
         self.clock = None           # the time of the last set-clock command
@@ -70,7 +79,8 @@ class FakeRadio:
 
     def answer_of(self, req):
         kind, n = req[0:1], req[1]
-        self.requests.append((kind.decode(), n))
+        look = (kind == b"R" and n == oglink.AREA_SCREEN) or (kind == b"C" and n == 1)
+        (self.looks if look else self.requests).append((kind.decode(), n))     # the check of the end: apart
         if kind == b"R":
             address, length = struct.unpack(">LH", req[2:8])
             if n == oglink.AREA_FLASH:
@@ -81,6 +91,11 @@ class FakeRadio:
                     data = data[:44] + struct.pack("<H", struct.unpack_from("<H", data, 44)[0] | 0x10) + data[46:]
                 if self.shows_time:
                     data = struct.pack("<L", 4) + data[4:] + struct.pack("<L", max(0, (self.clock or 0) + self.clock_runs_wrong))
+            elif n == oglink.AREA_SCREEN:
+                assert address + length <= oglink.SCREEN_SIZE
+                data = b"\x12\x34" * (length // 2)
+                if self.picture and address <= 2048 < address + length:
+                    data = b"\xff\xff" + data[2:]
             elif n == oglink.AREA_SECURITY:
                 assert (address, length) in ((0, 512), (2, 512))
                 data = self.registers[address * 256:address * 256 + 512].ljust(512, b"\x00")
@@ -109,7 +124,7 @@ class FakeRadio:
             if n == 3 and self.sector >= 0:
                 at = self.sector * 4096
                 if at == 0x7000 and getattr(self, "own_vfos", None) is not None:
-                    self.buffer[0x590:0x600] = self.own_vfos          # the firmware saves its VFOs too
+                    self.buffer[0x590:0x600] = self.own_vfos          # the firmware saves its VFO records too
                 if at != self.corrupt_block:
                     self.flash[at:at + 4096] = self.buffer
                 self.blocks_written.append(at)
@@ -119,11 +134,32 @@ class FakeRadio:
             self.sector = -1
             return b"-"
         if kind == b"C":
+            if n == 0xC0 and self.transmits is not None:        # the battery report; bit 0: it transmits
+                now = self.transmits.pop(0) if self.transmits else False
+                return b"C\xc0" + struct.pack("<BHHHBBBBLH", 1, 672, 8080, 8100, 94, 5, int(now), 0, 65000, 81)
             if n == 0:
+                assert not self.busy_screen, "a second start puts a second programming screen on a UV390"
                 self.busy_screen = True
+                self.screens.append("CPS")
+                self.sessions += 1
+                if self.gps == "NMEA":
+                    self.gps, self.gps_before = "On", "NMEA"
+            if n in (6, 7) and self.gps_before:
+                self.gps, self.gps_before = self.gps_before, None
+            if n == 1:
+                self.picture = ""
+                if self.locks_before_end:
+                    self.screens.append("lock")
+            if n == 5:
+                assert self.busy_screen, "an end with no start takes a screen of the radio away"
+                assert not self.session, "after a write the end is the restart"
+                self.screens.pop()
+                self.busy_screen = "CPS" in self.screens
+                if not self.screens or self.screens[-1] == "lock":
+                    self.picture = "drawn"          # these draw themselves; the programming screen draws nothing
             if n == 6 and req[2] == 1:
                 self.restarts += 1
-                self.busy_screen = False
+                self.busy_screen, self.screens, self.picture = False, [], "home"
                 if getattr(self, "own_mark", False):
                     self.flash[0x2F003] = 0x01                           # B: one bit, at each start
                 if self.locked and self.session and self.accepts_codeplug:
@@ -251,10 +287,6 @@ class Refusals(Bench):
     def test_not_the_radio_that_was_chosen(self):
         self.refused("not the radio that you selected", expect_unit="000000000000")
 
-    def test_firmware_that_is_not_a_release_on_record(self):
-        self.radio = FakeRadio(image_with_leftovers(), built="20261211212405")
-        self.refused("not a recognized release")
-
     def test_two_radios(self):
         self.scan = lambda: model.ScanResult(devices=[
             model.Detected(model.OUR_FIRMWARE, PORT, 0x1FC9, 0x0094, port=PORT),
@@ -348,9 +380,206 @@ class Safety(Bench):
         self.assertIn("different radio", str(e.exception))
 
     def test_the_read_only_link_still_cannot_write(self):
-        for name in ("write_block", "restart", "show_busy_screen", "_write_step"):
+        for name in ("write_block", "restart", "store_key", "store_typed_key", "_write_step"):
             self.assertFalse(hasattr(oglink.OgLink, name))
         self.assertFalse(hasattr(gate, "WriteLink"))
+
+
+class Session(Bench):
+    """The session of a UV390: from C 00 it is out of service, until C 05 or its restart."""
+
+    def commands(self):
+        return [n for letter, n in self.radio.requests if letter == "C" and n not in (0xC0, 7)]
+
+    def test_a_write(self):
+        report = self.run_gate(cp.without_leftovers)
+        self.assertTrue(report.done)
+        self.assertEqual(self.commands(), [0, 6, 0, 5])         # the Write, its restart, the verification
+        first = self.radio.requests.index(("C", 0))
+        self.assertNotIn(("X", 1), self.radio.requests[:first])
+        self.assertFalse(self.radio.busy_screen or report.out_of_service)
+
+    def test_nothing_to_write(self):
+        self.run_gate(cp.without_leftovers)
+        self.radio.requests.clear()
+        report = self.run_gate(cp.without_leftovers)
+        self.assertEqual((report.to_write, self.commands()), ([], [0, 5]))      # no restart
+        self.assertFalse(self.radio.busy_screen or report.out_of_service)
+
+    def test_a_stop_before_the_first_block_puts_the_radio_back(self):
+        def broken(image):
+            return image[:-1]
+        with self.assertRaises(gate.GateError) as e:
+            self.run_gate(broken)
+        self.assertEqual(self.commands(), [0, 5])
+        self.assertFalse(self.radio.busy_screen or e.exception.report.out_of_service)
+
+    def test_a_stop_after_the_first_block_ends_with_the_restart(self):
+        self.radio.corrupt_block = CLEANED[1]
+        with self.assertRaises(gate.GateError) as e:
+            self.run_gate(cp.without_leftovers)
+        self.assertEqual(self.commands(), [0, 6])               # never C 05: the codeplug has to be read again
+        self.assertFalse(self.radio.busy_screen or e.exception.report.out_of_service)
+
+    def test_a_radio_that_stops_answering(self):
+        self.radio.dies_after = 1
+        answer = self.radio.answer
+        self.radio.answer = lambda req: b"" if self.radio.blocks_written else answer(req)
+        with self.assertRaises(gate.GateError) as e:
+            self.run_gate(cp.without_leftovers)
+        self.assertTrue(e.exception.report.out_of_service)
+
+    def test_a_command_says_that_the_radio_is_out_of_service(self):
+        """The command line, when the radio stops in the middle of a Restore."""
+        import contextlib
+        import io
+        from s6cps import __main__ as program
+        answer = self.radio.answer
+        self.radio.answer = lambda req: b"" if self.radio.blocks_written else answer(req)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = program._change("Restore", True, lambda write, progress: actions.change_connected(
+                cp.without_leftovers, write, radios=self.radios, **self.options()))
+        self.assertEqual(code, 1)
+        self.assertIn("Restore failed.", said.getvalue())
+        self.assertIn(words.OUT_OF_SERVICE, said.getvalue())
+
+    def test_cancel_after_a_lost_end(self):
+        answer = self.radio.answer
+        self.assertEqual(words.canceled(self.run_gate(cp.without_leftovers, write=False)), words.CANCELED)
+        self.radio.answer = lambda req: b"" if req == b"C\x05" else answer(req)
+        report = self.run_gate(cp.without_leftovers, write=False)               # the look before the question
+        self.assertEqual(words.canceled(report), words.CANCELED + " " + words.OUT_OF_SERVICE)
+
+    def test_no_session_while_the_radio_transmits(self):
+        """Firmware 1.5.0 turns an FM transmitter off on its transmit screen only; C 00 takes that away."""
+        before = bytes(self.radio.flash)
+        self.radio.transmits = [True]                           # already before the start
+        with self.assertRaises(gate.GateError) as e:
+            self.run_gate(cp.without_leftovers)
+        self.assertIn(oglink.TRANSMITS, str(e.exception))
+        self.assertEqual(self.commands(), [])
+        self.radio.transmits = [False, True]                    # PTT pressed between the question and the start
+        with self.assertRaises(gate.GateError) as e:
+            self.run_gate(cp.without_leftovers)
+        self.assertIn(oglink.TRANSMITS, str(e.exception))
+        self.assertEqual(self.commands(), [0, 5])               # back in service at once
+        self.assertEqual((bytes(self.radio.flash), self.radio.busy_screen), (before, False))
+        self.radio.transmits = []
+        self.assertTrue(self.run_gate(cp.without_leftovers).done)
+
+    def test_the_read_only_link(self):
+        def link():
+            return oglink.OgLink(PORT, connection=FakeSerial(self.radio))
+        with link() as one:
+            one.start_session()
+            one.start_session()                                 # one start only
+            self.assertTrue(self.radio.busy_screen)
+        self.assertEqual((self.commands(), self.radio.busy_screen, one.session), ([0, 5], False, False))
+        self.assertEqual(self.radio.looks[0], ("C", 1))
+        self.assertLess(len(self.radio.looks), 50)              # one look at an empty picture, a short one after the end
+        with link():
+            pass                                                # no session: no end is sent
+        self.assertEqual(self.commands(), [0, 5])
+        with self.assertRaises(ValueError), link() as one:
+            one.start_session()
+            raise ValueError
+        self.assertEqual((self.commands(), self.radio.busy_screen), ([0, 5, 0, 5], False))
+        self.assertEqual(oglink.stopped("It stopped", one), "It stopped")
+        one.session = True
+        self.assertEqual(oglink.stopped("It stopped", one), "It stopped. " + oglink.OUT_OF_SERVICE)
+        self.assertEqual(oglink.stopped("It stopped", None), "It stopped")
+
+    def link(self):
+        return oglink.OgLink(PORT, connection=FakeSerial(self.radio))
+
+    def test_the_lock_message_on_top_of_the_programming_screen(self):
+        """The end takes the lock message away: the radio would stay out of service, with a success in the CPS."""
+        self.radio.locks_before_end = True
+        with self.link() as one:
+            one.start_session()
+            one.end_session()
+        self.assertEqual((self.commands(), self.radio.screens, one.session), ([0, 5, 5], [], False))
+        self.assertTrue(self.run_gate(cp.without_leftovers).done)
+        self.assertEqual((self.radio.screens, self.radio.busy_screen), ([], False))
+
+    def test_a_session_that_an_earlier_one_left_open(self):
+        for left in (["CPS"], ["CPS", "CPS"]):          # the cable was pulled, or the CPS was stopped
+            with self.subTest(left=left):
+                self.radio.screens, self.radio.busy_screen = list(left), False
+                with self.link() as one:
+                    one.start_session()
+                    one.end_session()
+                self.assertEqual((self.radio.screens, one.session), ([], False))
+
+    def test_an_end_that_never_works_is_an_error(self):
+        self.radio.screens = ["CPS"] * 9
+        with self.assertRaises(oglink.LinkError) as e, self.link() as one:
+            one.start_session()
+            one.end_session()
+        self.assertEqual((self.commands(), one.session), ([0, 5, 5, 5, 5], True))
+        self.assertEqual(oglink.stopped(e.exception, one), oglink.OUT_OF_SERVICE)
+
+    def test_no_second_end_while_the_radio_transmits_or_does_not_show_its_picture(self):
+        self.radio.locks_before_end = True
+        self.radio.transmits = [False, False, True]
+        with self.link() as one:
+            one.start_session()
+        self.assertEqual(self.commands(), [0, 5])
+        self.radio.screens, self.radio.busy_screen, self.radio.transmits = [], False, None
+        answer = self.radio.answer
+        self.radio.answer = lambda req: b"-" if req[:2] == b"R\x06" else answer(req)
+        with self.link() as one:
+            one.start_session()
+        self.assertEqual((self.commands(), one.session), ([0, 5, 0, 5], False))
+
+    def test_the_gps_output_comes_back(self):
+        """GPS "On, NMEA Output": the start turns it off in the radio, which saves that when it is turned off."""
+        self.radio.gps = "NMEA"
+        with self.link() as one:
+            one.start_session()
+            self.assertEqual(self.radio.gps, "On")
+        self.assertEqual((self.radio.gps, self.radio.requests[-2:]), ("NMEA", [("C", 5), ("C", 7)]))
+        self.assertTrue(self.run_gate(cp.without_leftovers).done)
+        self.assertEqual(self.radio.gps, "NMEA")
+        self.radio.gps = "On"
+        with self.link() as one:
+            one.start_session()
+        self.assertEqual(self.radio.gps, "On")
+
+    def test_an_end_with_no_answer_is_sent_one_time(self):
+        answer = self.radio.answer
+        self.radio.answer = lambda req: (answer(req), b"")[1] if req == b"C\x05" else answer(req)
+        with self.assertRaises(oglink.LinkError), self.link() as one:
+            one.start_session()
+            one.end_session()
+        self.assertEqual((self.commands(), one.session), ([0, 5], True))
+        report = self.run_gate(cp.without_leftovers)        # verified: a success, and the text says what to do
+        self.assertTrue(report.done and report.out_of_service)
+        self.assertIn(words.OUT_OF_SERVICE, words.after_lines(report))
+
+    def test_firmware_with_no_battery_report(self):
+        from s6cps.core import usbptt
+        for error in (usbptt.Refused, usbptt.NeedsNewFirmware):         # locked after Wipe Radio; older than 1.3.43
+            with mock.patch.object(usbptt, "battery", side_effect=error("")), self.link() as one:
+                one.start_session()
+                self.assertTrue(one.session)
+
+    def test_a_lost_answer_after_the_end_is_no_error(self):
+        answer = self.radio.answer
+        self.radio.answer = lambda req: b"" if req == b"C\x07" else answer(req)
+        with self.link() as one:
+            one.start_session()
+            one.end_session()
+        self.assertFalse(one.session or self.radio.busy_screen)
+
+    def test_the_text_of_a_write_that_left_the_radio_out_of_service(self):
+        for started in (False, True):
+            report = gate.Report(writing_started=started, out_of_service=True)
+            self.assertIn(words.OUT_OF_SERVICE, words.stopped("It stopped.", report, words.WRITE))
+            self.assertIn(words.OUT_OF_SERVICE, words.after_lines(report))
+            report.out_of_service = False
+            self.assertNotIn(words.OUT_OF_SERVICE, words.stopped("It stopped.", report, words.WRITE))
 
 
 class Restore(Bench):
@@ -403,14 +632,14 @@ class Clock(Bench):
         self.assertEqual(self.radio.clock_requests, [(b"C\x06\x07" + struct.pack("<L", self.NOW), 1)])
         self.assertEqual(self.radio.clock, self.NOW)
         self.assertEqual(self.paused, [1.0])                   # a pause before the operator disconnects
-        # after it, the radio is only asked for its time
-        self.assertEqual(self.radio.requests[-2:], [("C", 6), ("R", oglink.AREA_RADIO_INFO)])
+        # after it, the radio is only asked for its time, and the session ends
+        self.assertEqual(self.radio.requests[-4:], [("C", 6), ("R", oglink.AREA_RADIO_INFO), ("C", 5), ("C", 7)])
         self.assertEqual(self.radio.blocks_written, CLEANED)   # the command writes no block
 
     def test_firmware_that_shows_its_time_confirms_the_clock(self):
         self.radio.shows_time = True
         self.assertEqual(self.run_with_clock().clock, gate.CLOCK_SET)
-        self.assertEqual(self.radio.requests[-1], ("R", oglink.AREA_RADIO_INFO))   # the time was read back
+        self.assertEqual(self.radio.requests[-3:], [("R", oglink.AREA_RADIO_INFO), ("C", 5), ("C", 7)])   # the time was read back
 
     def test_a_few_seconds_of_difference_are_accepted(self):
         self.radio.shows_time = True
@@ -543,7 +772,8 @@ class WindowWords(Bench):
 
     # Texts that are used word for word.
     APPROVED = ("This radio's factory data can't be read, so its Radio ID can't be changed. ",
-                "Selects the cable that the program uses for a DM32 or a DB25.")
+                "Selects the cable that the program uses for a DM32 or a DB25.",
+                "During this procedure you will be prompted to turn the radio on and off.")     # the operator's own words
 
     def test_wording_follows_the_guide(self):
         """Terms that the operator must not see, anywhere in the program."""

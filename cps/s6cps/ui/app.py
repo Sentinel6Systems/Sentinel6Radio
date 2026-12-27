@@ -11,20 +11,25 @@ s6cps.actions and hand the window plain objects to draw.
 import copy
 import sys
 import threading
+import time
 from pathlib import Path
 
 from .. import APP_NAME, __version__, actions, detect
-from ..core import linux_setup, model, radio_types, restore, roster, settings, template, usbscan
+from ..core import (cablelink, cps_update, linux_setup, model, oglink, radio_types, release_sources, restore, roster,
+                    settings, template, usbscan)
 from ..devices import tyt_og_codeplug as codeplug
 from ..devices.tyt_og_settings import GROUPS
 from . import theme, words
 from .template_page import RadioScreenPanel, TemplatePage
 from .cable_window import CableDialog
+from .cps_window import CpsDialog
 from .widgets import ButtonFit, Toggle, choice_box, label, question_box, table
 from .update_dialog import CodecDialog, FirmwareDialog, FirmwareWorker, ModelDialog, UpdateDialog
-from .qt import Qt, QtCore, QtGui, QtWidgets, Signal
+from .qt import Qt, QtCore, QtGui, QtWidgets, Signal, before_end
 
 POLL_SECONDS = 1.5
+ASK_SECONDS = 5.0          # between two questions to the radio on a cable
+STRANGE_MOST = 3
 BRAND = Path(__file__).resolve().parent.parent / "data" / "brand"     # the pictures of Sentinel6 Systems
 WEBSITE = "https://github.com/Sentinel6Systems"     # shown in the About box
 ACCENT = {detect.OK: "GREEN", detect.ATTENTION: "AMBER", detect.PROBLEM: "RED", detect.NONE: "MUTED"}
@@ -33,13 +38,57 @@ WORDS = model.RADIO_TYPE                    # "UV390 5W"
 
 class Watcher(QtCore.QThread):
     """Looks at USB every 1.5 s (a listing only) and identifies the radio once
-    each time something is plugged in, removed or changes mode."""
+    each time something is plugged in, removed or changes mode.
+
+    A cable stays on USB when its radio is off. So a radio on a cable is asked every 5 s if it is still
+    there, but only while the window is in front and no command runs (set_front). For a radio with its maker's
+    firmware or in the update mode, the program only listens (detect.only_listen)."""
     changed = Signal(object)
 
     def __init__(self):
         super().__init__()
         self._stop = threading.Event()
         self._again = threading.Event()
+        self._front = False
+        self._next = 0.0                # when the radio on a cable is asked next
+        self._steps = False             # a step window is open
+        self._started = None            # when a radio that was turned on is ready to be asked
+        self._strange = 0               # questions to something that is not a Sentinel6 radio
+
+    def set_front(self, front):
+        """`front`: the window is in front and no command runs. When it comes to the front, the
+        question is sent at the next look."""
+        if front and not self._front:
+            self._next = 0.0
+        self._front = front
+
+    def set_steps(self, open_):
+        """`open_`: a window with the steps of an install, an update or a restore is open. The program does not ask
+        the radio on a cable then: a question uses up the one start of the update mode."""
+        self._steps = open_
+
+    def ask_cable(self, st):
+        """True: the radio on the cable went away, came back or is a different one. detect.UPDATE: it is in the
+        update mode now."""
+        if self._front and self._started is not None:           # it was turned on: nothing is sent while it starts
+            if time.monotonic() < self._started:
+                return False
+            self._started = None
+            return True
+        if not self._front or time.monotonic() < self._next or not detect.can_change(st):
+            return False
+        if st.headline == cablelink.NOT_RECOGNIZED[0]:      # a radio that was starting, or a different device
+            if self._strange >= STRANGE_MOST:
+                return False
+            self._strange += 1
+        try:
+            found = detect.has_changed(st, canceled=lambda: self._stop.is_set() or not self._front)
+            if found == detect.TURNED_ON:
+                self._started = time.monotonic() + cablelink.RESTART_SECONDS
+                return False
+            return found
+        finally:
+            self._next = time.monotonic() + ASK_SECONDS
 
     def check_again(self):
         self._again.set()
@@ -49,16 +98,30 @@ class Watcher(QtCore.QThread):
         self._again.set()
 
     def run(self):
-        last = None
+        last, st = None, detect.Status()
         while not self._stop.is_set():
             try:
                 scan = usbscan.scan()
                 sig = (scan.signature(), tuple(scan.problems))
-                if sig != last or self._again.is_set():
+                if not self._front:
+                    detect.let_go()             # the cable is free for a command or a different program
+                if self._steps and any(d.kind == model.CABLE for d in scan.devices):
+                    look = False                # the look comes after the steps: `last` stays as it is
+                elif sig != last or self._again.is_set():
+                    self._strange, self._started = 0, None
+                    look = True
+                else:
+                    look = self.ask_cable(st)
+                    if self._stop.is_set():
+                        break                   # the window closes and waits for this thread
+                if look == detect.UPDATE:
+                    st = detect.in_update_mode(st)
+                    self.changed.emit(st)
+                elif look:
                     self._again.clear()
                     last = sig
                     radios, problem = detect.load_roster()
-                    st = detect.describe(scan, radios=radios)
+                    st = detect.describe(scan, radios=radios, canceled=self._stop.is_set)
                     if problem:
                         st.scan.problems.append(problem)
                     self.changed.emit(st)
@@ -66,7 +129,8 @@ class Watcher(QtCore.QThread):
                 st = detect.Status(state=detect.PROBLEM, headline="The check failed", advice=str(e))
                 last = None
                 self.changed.emit(st)
-            self._again.wait(POLL_SECONDS)
+            (self._stop if self._steps else self._again).wait(POLL_SECONDS)     # a Refresh waits for the end of the steps
+        detect.let_go()
 
 
 class BackupWorker(QtCore.QThread):
@@ -133,7 +197,7 @@ class KeysWorker(QtCore.QThread):
                 result = actions.read_keys_connected(self.table_)
             else:
                 result = actions.write_keys_connected(self.table_)
-        except actions.ActionError as e:
+        except (actions.ActionError, oglink.Canceled) as e:
             self.failed.emit(str(e))
         except Exception as e:
             self.failed.emit("Program error: %r." % e)
@@ -254,6 +318,7 @@ class Window(QtWidgets.QMainWindow):
         c["guide"] = self.command("User Guide", "Opens the guide for %s." % APP_NAME, self.show_guide, "F1")
         c["about"] = self.command("About %s" % APP_NAME, "", self.about)
         c["model"] = self.command(words.MODEL_COMMAND, words.MODEL_TIP, self.check_model)
+        c["cps_update"] = self.command(words.CPS_COMMAND, words.CPS_TIP, self.update_cps)
         c["setup"] = self.command("Set Up This Computer…", words.SETUP_HINT[linux_setup.applies()], self.setup_computer)
         self.view_commands = {}
         group = QtGui.QActionGroup(self)
@@ -277,7 +342,7 @@ class Window(QtWidgets.QMainWindow):
                 self.fill(self.debug_menu, [c["debug"]])
         self.fill(bar.addMenu("View"), [self.view_commands[key] for key, _ in VIEWS] + [None, c["night"]])
         self.fill(bar.addMenu("Help"), [c["guide"], None] + ([c["setup"], None] if actions.pc_setup.applies() else [])
-                  + [c["model"], None, c["about"]])
+                  + [c["model"], None] + ([c["cps_update"]] if actions.cps_program() else []) + [c["about"]])
 
         tools = self.addToolBar("Commands")
         tools.setMovable(False)
@@ -352,6 +417,11 @@ class Window(QtWidgets.QMainWindow):
         self.advice = label(name="advice", wrap=True)
         for w in (self.headline, self.subline, self.advice):
             box.addWidget(w)
+        self.page_command = QtWidgets.QPushButton()  # the command that the text names (Status.command)
+        self.page_command.clicked.connect(lambda checked=False: self.commands[self.status.command].trigger())
+        self.page_command.setVisible(False)
+        box.addSpacing(4)
+        box.addWidget(self.page_command, 0, Qt.AlignmentFlag.AlignLeft)
         self.setup_row = QtWidgets.QFrame()         # shown while actions.setup_needed()
         self.setup_row.setObjectName("setup")       # an outline in the brand color (theme.py)
         line = QtWidgets.QHBoxLayout(self.setup_row)
@@ -424,13 +494,26 @@ class Window(QtWidgets.QMainWindow):
         self.pages.addWidget(fleet)
 
         self.profile_asked = None           # the radio that was asked for a Radio Profile on this connection
+        self.replaced = False               # a new version of this program is open: close without a question
         self.watcher = Watcher()
         self.watcher.changed.connect(self.show_status)
+        self.front_timer = QtCore.QTimer(self)
+        self.front_timer.timeout.connect(self.note_front)
+        if usbscan.CABLES:
+            self.front_timer.start(500)
         self.show_progress(None)
         self.show_status(self.status)
         self.show_backup()
         self.show_view("radio")
         self.watcher.start()
+
+    def note_front(self):
+        """Tell the watcher if it can ask the radio on a cable: only while this window, and not a window
+        of a command, is in front."""
+        self.watcher.set_front(self.isActiveWindow() and not self.isMinimized() and self.worker is None
+                               and QtWidgets.QApplication.activeModalWidget() is None)
+        self.watcher.set_steps(any(isinstance(w, UpdateDialog) and w.isVisible()
+                                   for w in QtWidgets.QApplication.topLevelWidgets()))
 
     # -- commands and views --------------------------------------------------------
 
@@ -442,8 +525,14 @@ class Window(QtWidgets.QMainWindow):
             action.setToolTip(tip)
         if shortcut:
             action.setShortcut(QtGui.QKeySequence(shortcut))
-        action.triggered.connect(lambda checked=False: slot())
+        action.triggered.connect(lambda checked=False: self.run_command(action, slot))
         return action
+
+    def run_command(self, action, slot):
+        """A value that is typed in a cell and not yet entered counts for the command. If it is not
+        correct, its message comes and the command does not start (a view or a color does)."""
+        if self.template_page is None or self.template_page.end_edit() or action.isCheckable():
+            slot()
 
     def show_debug(self):
         """Radio > Debug > USB PTT and Battery. The window asks the radio itself; while it is
@@ -517,19 +606,29 @@ class Window(QtWidgets.QMainWindow):
         for key in ("restore", "write", "update"):     # no Radio Profile: the command saves one first
             self.offer(key, unit)
         self.offer("recover", W.OFF_BUSY if busy else None if (
-            one and st.device.kind == model.TYT_DOWNLOAD) else W.OFF_RECOVER)
+            one and (st.device.kind == model.TYT_DOWNLOAD
+                     # A radio on a cable with no complete firmware does not answer, or it answers in its update mode.
+                     or (st.device.kind == model.CABLE and not i and not getattr(st, "maker_firmware", None)))
+            ) else W.OFF_RECOVER)
         self.offer("install", W.OFF_BUSY if busy else None if one and (
             st.device.kind == model.TYT_OEM                                     # a new install
-            or (st.device.kind == model.OUR_FIRMWARE
+            or (st.device.kind == model.CABLE and getattr(st, "maker_firmware", None))
+            or (st.device.kind in (model.OUR_FIRMWARE, model.CABLE)
                 and actions.install_pending_for(st.identity, st.device))) else W.OFF_INSTALL)
         self.offer("restore_tyt", W.OFF_BUSY if busy else None if (
-            (i and i.unit) or (one and st.device.kind == model.TYT_OEM)) else W.OFF_RESTORE_TYT)
+            (i and i.unit) or (one and st.device.kind == model.TYT_OEM)) else W.OFF_RESTORE_TYT % "TYT")
         cable = bool(st.device and st.device.kind == model.CABLE)
         c["debug"].setText(words.BATTERY_COMMAND if cable else words.DEBUG_COMMAND)
         if cable:                                           # not for a radio on a cable
-            for key in ("update", "restore_tyt"):
-                c[key].setEnabled(False)
             kind = radio_types.TYPES.get(i.variant_firmware) if i else None
+            if kind is not None and not kind.program:
+                self.offer("restore_tyt", W.OFF_RESTORE_CABLE % kind.name)
+            else:
+                ready = (i and i.unit) or (one and not i and (getattr(st, "maker_firmware", None)
+                                                              or self.cable_restore_pending()))
+                self.offer("restore_tyt", W.OFF_BUSY if busy else None if ready else W.OFF_RESTORE_TYT % "Baofeng")
+                if ready and not busy:
+                    c["restore_tyt"].setToolTip(W.RESTORE_CABLE_TIP)
             if kind is not None and not kind.battery:       # a DB25: no battery, and no USB PTT
                 c["debug"].setEnabled(False)
                 self.debug_menu.setEnabled(False)
@@ -539,6 +638,7 @@ class Window(QtWidgets.QMainWindow):
             c["cable"].setEnabled(not busy and len(st.scan.devices) + len(st.scan.others) > 1)
         for key in ("refresh", "open", "new_codeplug", "import_tyt"):
             self.offer(key, W.OFF_BUSY if busy else None)
+        self.offer("cps_update", W.OFF_BUSY if busy else None)
         self.offer("save", None if page.can_save else W.OFF_NO_CHANGES)
         found = page.problems() if page.template is not None else []
         self.offer("save_as", W.OFF_NO_CODEPLUG if page.template is None else found[0] if found else None)
@@ -564,8 +664,21 @@ class Window(QtWidgets.QMainWindow):
         page.keys_page.update_buttons(radio, unit)
         page.show_power_names(redraw=True)
 
+        key = st.command
+        show = key in c and c[key].isEnabled() and not (key == "setup" and (     # its own row is there already
+            not self.setup_row.isHidden() or not actions.pc_setup.applies()))
+        self.page_command.setText(c[key].text() if show else "")
+        self.page_command.setVisible(show)
+
         self.status_radio.setText(words.status_line(st, self.colours[ACCENT[st.state]]))
         self.status_template.setText("Codeplug: %s" % page.describe())
+
+    @staticmethod
+    def cable_restore_pending():
+        try:
+            return bool(actions.restore_cable_pending())
+        except (actions.ActionError, KeyError):
+            return False
 
     def check_model(self):
         """Help > Check for a Newer Magnetic Model."""
@@ -581,6 +694,33 @@ class Window(QtWidgets.QMainWindow):
         no.setText(words.MODEL_NOT_NOW)
         if box.exec() == QtWidgets.QDialog.DialogCode.Accepted:
             self.check_model()
+
+    def update_cps(self):
+        """Help > Update Sentinel6 CPS. While the window is open it is modal: no radio command can start."""
+        if self.worker:
+            return
+        dialog = CpsDialog(self, self.colours, self.may_update_cps)
+        dialog.exec()
+        if dialog.updated:                  # the new version is open: this one ends
+            self.replaced = True
+            self.close()
+            QtWidgets.QApplication.quit()
+        elif not self.watcher.isRunning():
+            self.start_watcher()
+
+    def may_update_cps(self):
+        """At Update: the changes that are not saved, and then the radio is free for the new version."""
+        lost = self.lost_changes()
+        if lost and not self.confirm(words.CPS_COMMAND + "?", lost, words.CPS_GO, title=words.CPS_COMMAND):
+            return False
+        self.watcher.stop()
+        self.watcher.wait(8000)
+        return True
+
+    def start_watcher(self):
+        self.watcher = Watcher()
+        self.watcher.changed.connect(self.show_status)
+        self.watcher.start()
 
     def show_guide(self):
         """The guide stays open beside the window, so that a procedure can be followed."""
@@ -682,7 +822,8 @@ class Window(QtWidgets.QMainWindow):
         fleet.horizontalHeader().sortIndicatorChanged.connect(
             lambda column, order: setattr(self, "fleet_sort", (column, order == Qt.SortOrder.DescendingOrder)))
         fleet.itemSelectionChanged.connect(self.update_commands)
-        fleet.itemDoubleClicked.connect(lambda item: self.edit_selected())
+        fleet.itemDoubleClicked.connect(        # a timer: see TemplatePage.channel_window
+            lambda item: QtCore.QTimer.singleShot(0, self.edit_selected))
         self.fleet_table = fleet
         self.fleet_box.addWidget(fleet, 1)
         self.update_commands()
@@ -856,7 +997,7 @@ class Window(QtWidgets.QMainWindow):
         pill = "NOT CONNECTED"
         if st.device:
             pill = {model.OUR_FIRMWARE: "NORMAL MODE", model.TYT_DOWNLOAD: "FIRMWARE UPDATE MODE",
-                    model.TYT_OEM: "TYT FIRMWARE", model.CABLE: "NORMAL MODE" if st.identity else "NOT RECOGNIZED"}.get(st.device.kind, "NOT RECOGNIZED")
+                    model.TYT_OEM: "TYT FIRMWARE", model.CABLE: words.cable_badge(st)}.get(st.device.kind, "NOT RECOGNIZED")
         elif st.state == detect.PROBLEM:
             pill = "CAUTION"
         self.pill.set_look(pill, accent, c["BG"])
@@ -888,13 +1029,12 @@ class Window(QtWidgets.QMainWindow):
             rows.append(("Connection", "%s  (%04x:%04x)" % (st.device.where, st.device.vid, st.device.pid)))
             rows.append(("Mode", st.device.text))
         if i:
-            version = i.firmware_version or "not recognized"
             if i.in_roster:
                 on_record = ((i.label + ", ") if i.label else "") + words.RADIO_TYPE.get(i.roster_variant, "?")
             else:
                 on_record = "not saved"       # no Radio Profile
             rows += [
-                ("Firmware Version", version + ("" if i.firmware_confirmed else "  (not confirmed)")),
+                ("Firmware Version", i.firmware_version or "-"),
                 ("Firmware Type", WORDS.get(i.variant_firmware, "not known")),
                 ("Radio Profile", on_record),
                 ("Hardware ID", i.unit or "none"),
@@ -919,6 +1059,10 @@ class Window(QtWidgets.QMainWindow):
             self.notes_box.addWidget(label(text, "problem", wrap=True))
         for text in notes:
             self.notes_box.addWidget(label(text, "note", wrap=True))
+        if i and i.in_roster is False and self.commands["profile"].isEnabled() and not st.command:
+            button = QtWidgets.QPushButton(self.commands["profile"].text())     # the note names this command
+            button.clicked.connect(lambda checked=False: self.commands["profile"].trigger())
+            self.notes_box.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
         self.notes_card.setVisible(self.notes_box.count() > 0)
 
         # The listing below belongs to one radio: drop it when another one is connected.
@@ -948,6 +1092,8 @@ class Window(QtWidgets.QMainWindow):
             "Backup of radio %s, %s" % (radio.get("radio_id"), words.when(result.manifest)),
             "value"))
         self.backup_box.addWidget(label(words.VERIFIED, "note"))
+        if result.out_of_service:
+            self.backup_box.addWidget(label(words.OUT_OF_SERVICE, "problem", wrap=True))
         self.backup_box.addWidget(label(str(result.folder), "note", wrap=True, selectable=True))
 
         count = codeplug.count
@@ -1068,19 +1214,17 @@ class Window(QtWidgets.QMainWindow):
         if found:
             QtWidgets.QMessageBox.warning(self, "Write", "The codeplug cannot be written. " + found[0])
             return
-        # Save before Write: a radio never holds a revision that is not
-        # saved. A codeplug that was never saved gets its name first.
-        if page.saved is None and not page.save_as(words.NAME_BEFORE_WRITE):
-            return
         if self.status.identity is not None and not self.has_profile():
             return
         # One copy serves the question, the save and the write, so all use the same data.
         to_write = copy.deepcopy(page.template)
-        name = page.name
-        save = None
-        if page.differs or page.settings_differ:
+        name, save = page.name, None
+        # Save before Write, only for a saved codeplug (opened or saved in this window): a radio never says that it
+        # has a saved revision that it does not have. A codeplug from a Read, or a new one, is written as it is.
+        is_saved = page.origin == "Template" and page.saved is not None
+        if is_saved and (page.differs or page.settings_differ):
             revision = max(page.saved.get("revision", 0), template.revisions().get(name) or 0) + 1
-            save = (revision, name, page.origin != "Template")
+            save = (revision, name)
             if revision > template.REVISION_MAX:            # no Write: a new name first
                 QtWidgets.QMessageBox.warning(self, "Write", actions.REVISION_LIMIT % (name, template.REVISION_MAX))
                 return
@@ -1095,7 +1239,18 @@ class Window(QtWidgets.QMainWindow):
         except actions.ActionError as e:
             QtWidgets.QMessageBox.warning(self, words.WRITE_TITLE, str(e))
             return
-        taken = save[0] if save else page.saved["revision"]
+        unit = i.unit if i is not None else None
+
+        def shown(record):
+            """(name, revision) of a record, for the texts. No saved revision: (None, None)."""
+            if record is actions.KEEP_RECORD:
+                record = page.radio_has[1]
+            return record[:2] if isinstance(record, tuple) and record[1] else (None, None)
+
+        if is_saved:
+            taken = save[0] if save else page.saved["revision"]
+        else:
+            name, taken = shown(page.record_for(unit))
         set_clock = self.commands["set_clock"].isChecked()
         result = {}
 
@@ -1104,17 +1259,25 @@ class Window(QtWidgets.QMainWindow):
                 saved = page.saved
                 if save:                    # file work only: the window is updated after the Write
                     saved = result["saved"] = actions.template_save(copy.deepcopy(to_write))
-                record = (template.display_name(to_write, name), saved.get("revision", 0), saved.get("saved"))
+                if is_saved:
+                    record = (template.display_name(to_write, name), saved.get("revision", 0), saved.get("saved"))
+                else:
+                    record = result["record"] = page.record_for(unit, bool(own and own.get("write")))
                 report, _ = actions.write_connected(True, progress, tpl=to_write, radio_change=plan["change"],
                                                     set_clock=set_clock, record=record,
                                                     stage=lambda step: stage(step, None))
+            except oglink.Canceled as e:
+                result["report"] = getattr(e, "report", None)
+                raise oglink.Canceled(words.canceled(result["report"]))
             except actions.ActionError as e:
                 result["report"] = e.report
                 raise actions.ActionError(words.stopped(str(e), e.report, words.WRITE))
-            result["report"] = report
+            result["report"], result["completed"] = report, True
             return report, report
 
         def outcome_text(report, _):
+            if not is_saved:
+                return words.write_outcome(report, *shown(result["record"]))
             return words.write_outcome(report, name, result["saved"]["revision"] if "saved" in result else taken)
 
         # The two options of a Write, in the Confirm step. The options in the views follow them.
@@ -1157,6 +1320,8 @@ class Window(QtWidgets.QMainWindow):
             page.saved = result["saved"]
             page.after_save()
         report = result.get("report")
+        if "completed" in result and not is_saved and (report.done or not report.to_write):    # not a Write that stopped
+            page.note_written(unit or report.identity.unit, result["record"])
         if report is not None and report.done:
             page.written()
             self.backup = None              # a listing from before the Write is not shown as current
@@ -1228,7 +1393,7 @@ class Window(QtWidgets.QMainWindow):
             self.show_backup()
         else:
             go_on = self.ask(kind, report, taken)
-            self.message = None if go_on else (words.CANCELED, False)
+            self.message = None if go_on else (words.canceled(report), False)
         text, problem = self.message or (None, False)
         self.show_progress(text, problem=problem)
         self.show_status(self.status)
@@ -1341,17 +1506,23 @@ class Window(QtWidgets.QMainWindow):
         title = words.INSTALL_TITLE
         connected = self.status.device
         pending = (actions.install_pending_for(self.status.identity, connected)
-                   if connected and connected.kind == model.OUR_FIRMWARE else None)
+                   if connected and connected.kind in (model.OUR_FIRMWARE, model.CABLE) else None)
         if pending:
             headline, go = words.INSTALL_FINISH_QUESTION
-            UpdateDialog(self, None, pending["name"], self.colours, finish=True,
-                         confirm=(headline % pending["name"], words.INSTALL_FINISH_LINES, go)).exec()
+            sent = actions.install_was_sent(pending)
+            UpdateDialog(self, None, pending["name"], self.colours, finish=True if sent else "send",
+                         confirm=(headline % pending["name"],
+                                  words.INSTALL_FINISH_LINES if sent else words.INSTALL_AGAIN_LINES, go)).exec()
             self.watcher.check_again()
             return
-        kinds = list(radio_types.USB_OFFERED)
-        n = self.choose(title, words.INSTALL_TYPE, [words.RADIO_TYPE[k] for k in kinds], selected=None)
-        if n is None:
-            return
+        maker = getattr(self.status, "maker_firmware", None)       # "dm32": on a cable, with its maker's firmware
+        if maker:
+            kinds, n = [maker], 0               # the radio said what it is
+        else:
+            kinds = list(radio_types.USB_OFFERED)
+            n = self.choose(title, words.INSTALL_TYPE, [words.RADIO_TYPE[k] for k in kinds], selected=None)
+            if n is None:
+                return
         picker = FirmwareDialog(self, title, kinds[n], None, self.colours)
         if not picker.exec():
             return
@@ -1377,26 +1548,33 @@ class Window(QtWidgets.QMainWindow):
                 break
             QtWidgets.QMessageBox.warning(self, title, wrong)
         radio_id = actions.install_radio_id(entry)
+        headline, go = words.INSTALL_QUESTION
+        if maker:                               # its voice codec comes from its own backup, during the install
+            lines = words.install_lines_cable(radio_types.TYPES[maker].maker[0], oem.folder(), radio_id)
+            UpdateDialog(self, picker.package, name, self.colours, install=(maker, name, radio_id),
+                         confirm=(headline, lines, go)).exec()
+            self.watcher.check_again()
+            return
         package = self.with_codec(picker.package, title)     # as Update Firmware and Recover do
         if package is None:
             return
-        headline, go = words.INSTALL_QUESTION
         UpdateDialog(self, package, name, self.colours, install=(kinds[n], name, radio_id),
                      confirm=(headline, words.install_lines(oem.folder(), radio_id), go)).exec()
         self.watcher.check_again()
 
-    def choose_restore_path(self, found):
+    def choose_restore_path(self, found, maker=None):
         """The first page of Restore to OEM Firmware: "pre-s6", "fresh" or None.
-        `found`: the Pre-S6 Backups of the radio, newest first."""
+        `found`: the Pre-S6 Backups of the radio, newest first. `maker`: for a radio
+        on a programming cable, whose second way is the maker's firmware file."""
         box = QtWidgets.QDialog(self)
         box.setWindowTitle(words.RESTORE_TYT_TITLE)
         box.setMinimumWidth(480)
         layout = QtWidgets.QVBoxLayout(box)
         layout.addWidget(label(words.RESTORE_HOW, wrap=True))
         pre = QtWidgets.QRadioButton(words.PRE_S6_CHOICE)
-        fresh = QtWidgets.QRadioButton(words.FRESH_CHOICE)
+        fresh = QtWidgets.QRadioButton(words.FILE_CHOICE % maker if maker else words.FRESH_CHOICE)
         pre_line = label(words.pre_s6_line(found[0][1].get("taken")) if found else words.NO_PRE_S6_BACKUP, wrap=True)
-        fresh_line = label(words.FRESH_LINE, wrap=True)
+        fresh_line = label(words.FILE_LINE % (maker, maker) if maker else words.FRESH_LINE, wrap=True)
         for line in (pre_line, fresh_line):
             line.setObjectName("note")
             line.setContentsMargins(24, 0, 0, 8)
@@ -1420,14 +1598,16 @@ class Window(QtWidgets.QMainWindow):
         return "pre-s6" if pre.isChecked() else "fresh"
 
     def choose_tyt_file(self, i, title):
-        """The TYT firmware file for this radio, checked, or None."""
-        QtWidgets.QMessageBox.information(self, words.TYT_FILE_TITLE, words.tyt_file_text(i.roster_variant))
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, words.TYT_FILE_TITLE, str(Path.home()),
-                                                        "TYT firmware file (*.bin);;All files (*)")
+        """The firmware file of the maker (TYT or Baofeng) for this radio, checked, or None."""
+        maker = words.maker_of(i.roster_variant)
+        QtWidgets.QMessageBox.information(self, words.TYT_FILE_TITLE % maker, words.tyt_file_text(i.roster_variant))
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, words.TYT_FILE_TITLE % maker, str(Path.home()),
+                                                        "%s firmware file (*.bin);;All files (*)" % maker)
         if not path:
             return None
         try:
-            tyt = actions.restore_tyt_file(path, i.roster_variant)
+            check = actions.restore_cable_file if words.on_cable(i.roster_variant) else actions.restore_tyt_file
+            tyt = check(path, i.roster_variant)
         except actions.ActionError as e:
             QtWidgets.QMessageBox.warning(self, title, str(e))
             return None
@@ -1447,9 +1627,15 @@ class Window(QtWidgets.QMainWindow):
         if st.device and st.device.kind == model.TYT_OEM:
             self.resume_restore_tyt()
             return
+        if st.device and st.device.kind == model.CABLE and not st.identity:
+            self.resume_restore_cable()
+            return
         if not self.has_profile():
             return
         i = st.identity
+        if words.on_cable(i.roster_variant):
+            self.choose_restore_cable(i)
+            return
         found = actions.restore_backups(i.unit)
         path = self.choose_restore_path(found)
         if path is None:
@@ -1458,10 +1644,7 @@ class Window(QtWidgets.QMainWindow):
             tyt = self.choose_tyt_file(i, title)
             if tyt is None:
                 return
-            headline, explanation, go = words.restore_fresh_question(i, tyt)
-            UpdateDialog(self, None, words.restore_tyt_name(i), self.colours, restore=("fresh", tyt),
-                         confirm=(headline, words.paragraphs(explanation), go)).exec()
-            self.watcher.check_again()
+            self.restore_window(i, ("fresh", tyt), words.restore_fresh_question(i, tyt))
             return
         folder, about = found[0]                    # the newest
         if len(found) > 1:
@@ -1472,17 +1655,78 @@ class Window(QtWidgets.QMainWindow):
         tyt = self.choose_tyt_file(i, title)
         if tyt is None:
             return
-        headline, explanation, go = words.restore_tyt_question(i, tyt, about)
-        UpdateDialog(self, None, words.restore_tyt_name(i), self.colours, restore=("run", folder, tyt),
-                     confirm=(headline, words.paragraphs(explanation), go)).exec()
+        self.restore_window(i, ("run", folder, tyt), words.restore_tyt_question(i, tyt, about))
+
+    def restore_window(self, ident, way, question):
+        """The steps of a Restore to OEM Firmware. After it, the Radio page shows what is connected now."""
+        headline, explanation, go = question
+        dialog = UpdateDialog(self, None, words.restore_tyt_name(ident), self.colours, restore=way,
+                              confirm=(headline, words.paragraphs(explanation), go))
+        dialog.exec()
         self.watcher.check_again()
+        if dialog.successful:
+            self.show_view("radio")
+
+    def choose_restore_cable(self, i):
+        """Restore to OEM Firmware for a DM32. The newest Pre-S6 Backup is the one before the last install:
+        the maker's codeplug in the radio is of that day, so no other backup is offered."""
+        title = words.RESTORE_TYT_TITLE
+        found = actions.restore_cable_backups(i.unit)
+        path = self.choose_restore_path(found, words.maker_of(i.roster_variant))
+        if path is None:
+            return
+        if path == "fresh":
+            tyt = self.choose_tyt_file(i, title)
+            if tyt is None:
+                return
+            question, restore_way = words.restore_file_question(i, tyt), ("fresh", tyt)
+        else:
+            folder, about = found[0]
+            try:
+                tyt = actions.restore_cable_firmware(folder, i.unit, i.roster_variant)
+            except actions.ActionError as e:
+                QtWidgets.QMessageBox.warning(self, title, str(e))
+                return
+            question, restore_way = words.restore_tyt_question(i, tyt, about), ("run", folder, tyt)
+        self.restore_window(i, restore_way, question)
+
+    def resume_restore_cable(self):
+        """A radio on a cable that has no Sentinel6 firmware: the rest of a restore that stopped."""
+        from types import SimpleNamespace
+        title = words.RESTORE_TYT_TITLE
+        try:
+            pending = actions.restore_cable_pending()
+        except actions.ActionError as e:
+            QtWidgets.QMessageBox.warning(self, title, str(e))
+            return
+        if not pending:
+            QtWidgets.QMessageBox.warning(self, title, "This radio already has the Baofeng firmware. "
+                                          "There is nothing to restore.")
+            return
+        n = 0
+        if len(pending) > 1:
+            n = self.choose(title, "Select the Radio Profile of the connected radio.",
+                            [words.profile_text(u, e) for u, e in pending], selected=None)
+            if n is None:
+                return
+        unit, entry = pending[n]
+        variant, sent = entry["variant"], actions.restore_cable_was_sent(entry)
+        fresh = bool(entry["restoring"].get("fresh"))
+        ident = SimpleNamespace(label=entry.get("label"), radio_id=entry.get("radio_id"), unit=unit,
+                                roster_variant=variant)
+        tyt = None
+        if fresh and not sent:              # no Pre-S6 Backup: the file is needed again
+            tyt = self.choose_tyt_file(ident, title)
+            if tyt is None:
+                return
+        self.restore_window(ident, ("resume", unit, fresh, variant, sent, tyt), words.restore_cable_resume_question(ident, variant, sent, fresh))
 
     def resume_restore_tyt(self):
         """The radio has TYT firmware: write the Pre-S6 Backup of a restore that stopped."""
         from types import SimpleNamespace
         title = words.RESTORE_TYT_TITLE
         try:
-            pending = actions.restore_tyt_pending()
+            pending = [(u, e) for u, e in actions.restore_tyt_pending() if not words.on_cable(e.get("variant"))]
         except actions.ActionError as e:
             QtWidgets.QMessageBox.warning(self, title, str(e))
             return
@@ -1500,10 +1744,7 @@ class Window(QtWidgets.QMainWindow):
         ident = SimpleNamespace(label=entry.get("label"), radio_id=entry.get("radio_id"), unit=unit)
         fresh = bool((entry.get("restoring") or {}).get("fresh"))
         question = words.restore_fresh_resume_question if fresh else words.restore_tyt_resume_question
-        headline, explanation, go = question(ident)
-        UpdateDialog(self, None, words.restore_tyt_name(ident), self.colours,
-                     restore=("resume", unit, fresh), confirm=(headline, words.paragraphs(explanation), go)).exec()
-        self.watcher.check_again()
+        self.restore_window(ident, ("resume", unit, fresh), question(ident))
 
     def choose_recover(self):
         if self.worker:
@@ -1648,13 +1889,27 @@ class Window(QtWidgets.QMainWindow):
         self.profile_asked = unit
         self.add_to_roster(cancel=words.MODEL_NOT_NOW)
 
-    def closeEvent(self, event):
+    def lost_changes(self):
+        """The text about the changes that are lost when the program ends, or None."""
         page = self.template_page
         lost = [what for what, changed in (("codeplug", page.changed), ("keys", page.keys_page.changed)) if changed]
-        if not self.worker and lost and not self.confirm(
-                "Exit %s?" % APP_NAME, "The %s %s changes that are not saved or exported. The changes are removed."
-                % (" and the ".join(lost), "have" if lost[-1] == "keys" else "has"),
-                "Exit", title=APP_NAME):
+        if not lost:
+            return None
+        return "The %s %s changes that are not saved or exported. The changes are removed." % (
+            " and the ".join(lost), "have" if lost[-1] == "keys" else "has")
+
+    def closeEvent(self, event):
+        page = self.template_page
+        if self.replaced:
+            self.watcher.stop()
+            self.watcher.wait(4000)
+            super().closeEvent(event)
+            return
+        if not page.end_edit():             # a value in a cell is not correct: the message, and the window stays
+            event.ignore()
+            return
+        lost = self.lost_changes()
+        if not self.worker and lost and not self.confirm("Exit %s?" % APP_NAME, lost, "Exit", title=APP_NAME):
             event.ignore()
             return
         if self.worker:
@@ -1701,7 +1956,11 @@ def run():
     app.setDesktopFileName("s6cps")
     app.button_fit = ButtonFit(app)
     app.installEventFilter(app.button_fit)
+    release_sources.sources()               # makes the list of the sources, for a user who wants to change it
     window = Window()
     window.show()
+    QtCore.QTimer.singleShot(0, cps_update.started)     # before the question, which waits for the user
     QtCore.QTimer.singleShot(0, window.ask_model)
-    return app.exec()
+    code = app.exec()
+    before_end()
+    return code

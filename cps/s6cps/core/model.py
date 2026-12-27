@@ -6,6 +6,16 @@ from dataclasses import dataclass, field, asdict
 
 from . import radio_types
 
+# The radio's own answer about its GPS receiver: bits 6 and 7 of the features in its information record
+# (UV390 1.5.2). It comes from detection, never from the setting GPS.
+GPS_ANSWER = {0x40: True, 0x80: False}
+
+
+def gps_of(features):
+    """True: the radio has a GPS receiver. False: it has none. None: not known, also with older firmware."""
+    return GPS_ANSWER.get(features & 0xC0)
+
+
 # What a USB device turned out to be (Detected.kind)
 OUR_FIRMWARE = "our-firmware"          # OpenGD77-family firmware, normal mode, serial port
 TYT_DOWNLOAD = "tyt-download-mode"     # TYT bootloader: PTT + upper side key at switch-on
@@ -62,6 +72,23 @@ NO_CODEPLUG = "The radio has no codeplug. Perform a Write or a Restore first."
 NOT_ACCEPTED = "The radio did not accept the codeplug."
 
 
+NOT_SENTINEL6 = "Radio not recognized. This radio does not have Sentinel6 firmware."
+
+# The settings, or the zone scan data, have a mark of a layout that this program does not know
+DIFFERENT_LAYOUT = ("The firmware on this radio needs a newer version of Sentinel6 CPS. Update Sentinel6 CPS. "
+                    "No data was written to the radio.")
+# The same, found out after the first codeplug was written: before that, nothing in the radio has the mark.
+DIFFERENT_LAYOUT_WRITTEN = ("The firmware on this radio needs a newer version of Sentinel6 CPS. Update Sentinel6 CPS. "
+                            "Then write the codeplug again.")
+BACKUP_LAYOUT = ("This backup needs a newer version of Sentinel6 CPS. Update Sentinel6 CPS. "
+                 "No data was written to the radio.")
+
+
+def is_sentinel6(revision):
+    """The revision text of Sentinel6 firmware from 1.1.0: "S6-1.5.2", "S6-1.5.2-TEST9"."""
+    return revision.startswith("S6-") and revision[3:4].isdigit()
+
+
 @dataclass
 class Identity:
     """What a radio said about itself in normal mode. Every field that is not
@@ -73,8 +100,8 @@ class Identity:
     radio_id: int = None
     new_radio_id: int = None        # from the Radio Profile: a new Radio ID that is not written yet
     radio_name: str = None
-    firmware_version: str = None    # our release number, when the build is on record
-    firmware_confirmed: bool = False
+    firmware_version: str = None    # our release number
+    no_radio_id: str = None             # a cable radio with a codeplug but no Radio ID: its line in `problems`
     firmware_revision: str = None   # revision text the firmware reports
     firmware_built: str = None      # build date and time the firmware reports
     platform_code: int = None       # the firmware's own radio type number
@@ -86,6 +113,7 @@ class Identity:
     roster_variant: str = None      # "5w" / "10w" as the operator confirmed it for this unit
     label: str = None               # the operator's name for this radio, from the roster
     locked: bool = False            # the radio has no codeplug: it was wiped, or the firmware is new on it
+    gps: bool = None                # the radio's GPS receiver: see gps_of()
     fresh: bool = False             # the Sentinel6 firmware was installed and no codeplug was written yet:
                                     # the memory still holds the data of the manufacturer's firmware
     notes: list = field(default_factory=list)

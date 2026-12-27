@@ -20,6 +20,7 @@ This guide tells you how to use Sentinel6 CPS. It does not tell you how to opera
 |---|---|
 | TYT MD-UV390 Plus, 5 watt | UV390 5W |
 | TYT MD-UV390 Plus, 10 watt | UV390 10W |
+| Baofeng DM-32UV | DM32 8W |
 
 The radio must have Sentinel6 firmware.
 
@@ -175,6 +176,16 @@ Make sure that the radio has Sentinel6 firmware.
 
 If the radio is not displayed, select **Radio → Refresh** or press F5.
 
+### Connecting a DM32
+
+A DM32 has a programming cable with a USB plug and a plug for the speaker and microphone socket of the radio. The computer sees the cable, also when the radio is off.
+
+- Push the plug fully into the radio.
+- While the window is in front, Sentinel6 CPS looks for the radio every 5 seconds.
+- If more than one cable is connected, select **Radio → Select Programming Cable…** and select the cable of the radio.
+
+**CAUTION:** Remove the programming cable from the radio before you transmit.
+
 ### Device Information
 
 | Field | Meaning |
@@ -182,7 +193,7 @@ If the radio is not displayed, select **Radio → Refresh** or press F5.
 | **Connection** | The port of the computer that the radio uses. |
 | **Mode** | Normal mode or Firmware Update mode. |
 | **Firmware Version** | The version of the Sentinel6 firmware in the radio. |
-| **Firmware Type** | For a UV390 5W or a UV390 10W. |
+| **Firmware Type** | For a UV390 5W, a UV390 10W or a DM32 8W. |
 | **Radio Profile** | The name and the radio type that are saved for this radio. |
 | **Hardware ID** | The identifier of this radio. |
 | **Firmware Revision** | The revision text that the firmware reports. |
@@ -201,7 +212,7 @@ Make sure that the radio is connected in normal mode.
 
 1. Select **Radio → Save Radio Profile…**, or wait for the window to open.
 2. Examine the label on the radio.
-3. Click the Radio Type: **UV390 5W** or **UV390 10W**. The radio type that the firmware reports is highlighted. Compare it with the label.
+3. Click the Radio Type: **UV390 5W**, **UV390 10W** or **DM32 8W**. The radio type that the firmware reports is highlighted. Compare it with the label.
 4. Type a Profile Name if you want one, then click **OK**.
 
 **Result:**
@@ -259,7 +270,7 @@ The Radio Identity is in the **Radio** view.
 | **Codeplug Display Name** | The name that the radio shows at power-on and in About. A maximum of 21 characters. It is saved with the codeplug. |
 | **Radio ID** | The number that identifies this radio in digital calls. |
 | **Radio Alias** | The name of the radio. A maximum of 8 characters. |
-| **Also change the Radio ID and Alias** | If this option is on, the next Write changes the Radio Identity of the radio. The option is also in the Write window. |
+| **Also change the Radio ID and Alias** | If this option is on, the next Write changes the Radio Identity of the radio. It goes on when you type a Radio ID or a Radio Alias. The option is also in the Write window. |
 
 The Radio ID and the Radio Alias are not saved with the codeplug. The option goes off after each Write and each Read.
 
@@ -311,19 +322,19 @@ Side Button 1 is the upper side button. Side Button 2 is the lower side button.
 
 | Function | What the radio does |
 |---|---|
-| **Unassigned** | The press has no function. |
+| **Unassigned** | The press has no function. The radio gives an error tone. |
 | **Monitor** | Opens the squelch while you hold the button. Only for a Long Press of a side button. |
 | **Scan On/Off** | Starts or stops the scan. |
 | **Talkaround On/Off** | Sets or removes Talkaround. |
 | **Keypad Lock** | Locks the keypad. The PTT button still operates. To unlock, hold the * key or the # key for 4 seconds. A side button unlocks with the same press. |
-| **Display Mode** | Changes between the day display and the night display. Auto Night Display goes off. |
+| **Display Mode** | Changes between the day display and the night display. |
 | **GPS On/Off** | Turns the GPS on or off. |
 | **VFO/Channel Mode** | Changes from channel mode to VFO mode, and back. During a scan, the press pauses the scan. |
+| **Backlight** | Turns the backlight on or off. A radio with older firmware uses the standard function of the button instead. |
 | **Zone Up/Down** | Selects the next zone (Up) or the previous zone (Down). Only for a Short Press of the Up/Down keys. |
-| **Talkgroup / Squelch** | On a digital channel, changes the talkgroup in the channel's RX group list. On an analog channel, changes the squelch. Only for a Short Press of the Up/Down keys. |
 | **Squelch Up/Down** | On an analog channel, changes the squelch one step at a time while you hold the key. Only for a Long Press of the Up/Down keys. |
 
-**NOTE:** The * key and the # key do their Long Press function on the channel screen and on the VFO screen. On the VFO screen, a long press of the # key with Unassigned opens the spectrum sweep. This is the only way to open the sweep. On the VFO screen, a long press of the * key with Unassigned gives an error beep.
+**NOTE:** The * key and the # key do their Long Press function on the channel screen and on the VFO screen. With Unassigned, a long press gives an error tone.
 
 ### Functions of Hold + Knob
 
@@ -332,7 +343,6 @@ Side Button 1 is the upper side button. Side Button 2 is the lower side button.
 | **Unassigned** | The channel, as without the button. |
 | **Zone** | The zone. |
 | **TX Power** | The Channel Power of the selected channel. |
-| **Talkgroup** | On a digital channel, the talkgroup in the channel's RX group list. |
 
 **NOTE:** A power change on the radio is saved in the channel in the radio. To keep it, Read the radio before you Write. See "What a Write Changes".
 
@@ -349,7 +359,7 @@ Side Button 1 is the upper side button. Side Button 2 is the lower side button.
 **Result:**
 The radio resets. The buttons have the new functions.
 
-The functions operate on the channel screen of the radio. A side button that you hold together with a key does what it did before.
+The functions work on the channel screen and on the VFO screen of the radio. A side button that you hold together with a key does what it did before.
 
 ### Standard Functions
 
@@ -360,7 +370,6 @@ A radio that was never programmed with buttons uses these functions.
 | Side Button 1, Short Press | Scan On/Off |
 | Side Button 1, Hold + Knob | TX Power |
 | Side Button 2, Long Press | Monitor |
-| Side Button 2, Hold + Knob | Talkgroup |
 | * Key, Long Press | Keypad Lock |
 | Up/Down Keys, Short Press | Zone Up/Down |
 | Up/Down Keys, Long Press | Squelch Up/Down |
@@ -439,10 +448,11 @@ The channels between the old place and the new place get new numbers. The zones 
 | **RX Tone** | The CTCSS frequency or DCS code that opens the speaker. For an analog channel. |
 | **TX Tone** | The CTCSS frequency or DCS code that the radio transmits. For an analog channel. |
 | **Color Code** | The Color Code of the repeater or of the other radios. For a digital or SPDR channel. |
-| **Time Slot** | 1 or 2. For a digital or SPDR channel. |
+| **Time Slot** | 1 or 2. For a digital or SPDR channel. An SPDR channel at 3200 uses both time slots, so it does not have this field. |
 | **Contact** | The contact that the radio calls when you press the PTT button. For a digital or SPDR channel. |
 | **RX Group List** | The list of contacts that the channel receives. For a digital or SPDR channel. |
 | **Encryption** | Off, or Key 1 to Key 12. For a digital channel. An SPDR channel must have a key, Key 1 to Key 12. |
+| **SPDR Rate** | 3200, 2400, 1600 or 1200. The voice data rate of an SPDR channel, in bits per second. The standard is 1600. See "SPDR Rate" below. |
 | **RX Only** | If this option is on, the radio does not transmit on this channel. |
 | **Talkaround** | The channel transmits on its RX frequency. The TX frequency stays in the codeplug. |
 | **Admit Criteria** | When the radio can transmit on this channel. See "Admit Criteria" below. |
@@ -451,7 +461,7 @@ The channels between the old place and the new place get new numbers. The zones 
 | **Time-Out Timer** | The maximum time of one transmission. On an SPDR channel: 15 s to 1425 s. |
 | **Zone Scan Skip** | A scan of the zone does not stop on this channel. |
 
-Enter a tone as "CTCSS 88.5" or as "DCS 065N". Select "None" for no tone.
+Select a tone from the list, for example "CTCSS 88.5 Hz" or "DCS 065N". N is normal and I is inverted. Select "None" for no tone.
 
 To change one field of a channel, click it in the list. Select a value, or type it and press Enter. Press Esc to keep the value. To open all the fields of the channel, double-click the channel or click **Edit**.
 
@@ -461,7 +471,26 @@ The radio can tune 127 MHz to 178 MHz, 190 MHz to 282 MHz and 380 MHz to 564 MHz
 
 ### SPDR Channels
 
-SPDR (Secure Private Digital Radio) is the private digital voice mode of the Sentinel6 firmware. An SPDR channel is always encrypted, so it must have a key. Only radios with Sentinel6 firmware can receive it. The radios must have the same key in the same key number.
+SPDR (Secure Private Digital Radio) is the private digital voice mode of the Sentinel6 firmware. An SPDR channel is always encrypted, so it must have a key. A radio can receive it only if its firmware has SPDR. The Sentinel6 firmware has it. The source is published, so other firmware can add it. The radios must have the same key in the same key number.
+
+### SPDR Rate
+
+The SPDR Rate is the voice data rate of an SPDR channel, in bits per second: 3200, 2400, 1600 or 1200. The standard is 1600. It sets only how the radio sends. A radio plays all four rates.
+
+3200 uses both time slots, so one repeater then carries only one call. See "SPDR+" below.
+
+### SPDR+
+
+SPDR+ is SPDR at the SPDR Rate 3200. It has the clearest voice of the four rates. To use it, set the **SPDR Rate** of an SPDR channel to **3200** and write the codeplug to the radio. The radio then shows the badge **SPDR+** for this channel.
+
+An SPDR+ call uses both time slots at the same time:
+
+- If one of the time slots is in use, the radio displays "Channel Busy" and does not transmit. The Admit Criteria do not change this.
+- A repeater carries only this call until it ends.
+
+The other person hears the voice about a quarter of a second later than at the other rates.
+
+For a weak signal, or for a repeater that other persons use too, select 1600.
 
 ### Admit Criteria
 
@@ -469,7 +498,7 @@ The Admit Criteria of a channel controls if the radio transmits when the channel
 
 | Value | The radio transmits |
 |---|---|
-| **Always** | At any time. |
+| **Always** | At any time. For SPDR+, both time slots must be free. |
 | **Channel Free** | Only when there is no signal on the channel. |
 | **Color Code Free** | Only when there is no call with the Color Code of the channel. For a digital channel. |
 
@@ -603,13 +632,12 @@ Writes the displayed codeplug to the connected radio.
 **Procedure:**
 
 1. Click **Write**.
-   If the codeplug was never saved, enter a Codeplug Name first.
    The Write window opens. Step 1, **Confirm**, shows the radio and what the Write does. If the Write changes the Radio ID, it shows that too.
    Turn on what you want to change too:
    - **Also change the radio's settings**: display, sound, buttons and other settings.
-   - **Also change the Radio ID and Alias**: you can check them here. To change them, go to the **Radio** view.
+   - **Also change the Radio ID and Alias**: this is on if you changed one of them. To change them, go to the **Radio** view.
 2. Click **Write**. To stop, click **Cancel**. Nothing is written to the radio.
-   If the codeplug has changes that are not saved, they are saved first, as the next revision.
+   If you opened or saved this codeplug and then changed it, the changes are saved first, as the next revision. A codeplug from a Read is not saved.
 
 **Result:**
 The radio resets. "Write successful and verified" is displayed.
@@ -626,7 +654,7 @@ The window shows these steps:
 | Compare | The codeplug is compared with the radio. The parts that are different are read again. |
 | Write | Only the parts that are different are written and read back. |
 | Reset | The radio resets. |
-| Verification | The codeplug of the radio is read again and compared with the displayed codeplug. |
+| Verification | The codeplug of the radio is read again and compared with the displayed codeplug. On a DM32, only the parts that were written are read. |
 | Set Clock | The radio's clock is set from this computer's clock (only with **Set Clock at Write**). |
 
 A step that did not run shows "–". A step that failed shows "✗".
@@ -734,7 +762,7 @@ The codeplug is displayed. The file of the TYT CPS and the radio are not changed
 | Zones | Zones. List A and list B of a zone become one list. A zone with more than 32 channels becomes more than one zone. |
 | Contacts and RX group lists | Contacts and RX Group Lists |
 | Radio ID and Radio Name | Radio ID and Radio Alias. A Write changes them in the radio only if you turn on **Also change the Radio ID and Alias**. |
-| Intro screen text, backlight time, LEDs, time zone, talk permit tone, side buttons | The same settings, where the radio has them. All other settings say **From Radio**: a Write does not change them. |
+| Intro screen text, backlight time, LEDs, talk permit tone, side buttons | The same settings, where the radio has them. All other settings say **From Radio**: a Write does not change them. |
 
 **What is not imported**
 
@@ -888,6 +916,12 @@ A line about the clock does not change the result of the Write or the Restore.
 
 **NOTE:** The time zone of this computer has no effect. The radio keeps its time in UTC.
 
+## Your Position and Encryption
+
+If **GPS** is on and **Send Position on DMR** is on, the radio sends your position when you transmit on a DMR channel. This position is not encrypted, also on a channel with a key. On an SPDR channel, the position is always encrypted.
+
+To keep your position private on DMR, set **Send Position on DMR** to off.
+
 ## The Magnetic Model
 
 The radio uses the World Magnetic Model to show magnetic bearings. The model comes with Sentinel6 CPS, and a Write sends it to a radio that has none or an older one. A new model is published every five years.
@@ -988,7 +1022,7 @@ The keys of the file are displayed.
 | Column | Meaning |
 |---|---|
 | Firmware Version | The version of the firmware. "(on the radio)" marks the firmware that the connected radio has. "(test)" marks a test firmware. |
-| Radio Type | UV390 5W or UV390 10W. |
+| Radio Type | UV390 5W, UV390 10W or DM32 8W. |
 | Date | The date and time of the firmware. |
 | Source | Included: the firmware came with the software. Added: you got it or imported it. |
 
@@ -997,11 +1031,19 @@ For a connected radio, the list has only the firmware for its Radio Type. The ne
 ### Getting New Firmware
 
 1. Click **Check for New Firmware**.
-   The new firmware from Sentinel6 Systems on GitHub is displayed.
+   The new firmware from Sentinel6 Systems is displayed.
 2. Click **Get Firmware**.
    The firmware goes into the list.
 
-**NOTE:** Sentinel6 CPS uses the Internet only when you click a button for it: here, for the voice codec file and for the magnetic model. Each file is examined before it goes into the list: a file that is damaged or changed is refused.
+**NOTE:** Sentinel6 CPS uses the Internet only when you click a button for it: here, for the voice codec file, for the magnetic model and for a new version of Sentinel6 CPS. Each file is examined before it goes into the list: a file that is damaged or changed is refused.
+
+### Where New Files Come From
+
+New firmware and new versions of Sentinel6 CPS come from GitHub. The web address is in the file **firmware-sources.txt** (see Files on This Computer).
+
+A file is used only if Sentinel6 Systems signed it.
+
+You can change the address, or add your own, in a text editor. Each line has one web address, and they are tried in order. To get the first list again, delete the file.
 
 ### Importing Firmware from a File
 
@@ -1056,6 +1098,11 @@ Writes firmware from the firmware list to the radio. The codeplug stays.
 
 The update process takes approximately 2 minutes.
 
+**For a DM32**, steps 4 and 6 are different:
+
+- In step 4, click **Continue** when the radio is in Firmware Update mode. If the radio is not in this mode, the instruction is displayed again.
+- Step 6 is not necessary. The radio starts by itself.
+
 **WARNING:** Do not write the firmware of a UV390 5W to a UV390 10W, or the reverse. Firmware for the wrong radio type is refused.
 
 **CAUTION:** Do not disconnect the programming cable. Do not turn off the radio. If the update fails, do the update again with the same firmware.
@@ -1077,6 +1124,8 @@ The update continues. A copy of the file is kept on this computer, and the quest
 **NOTE:** A file is used only if it is the correct file. A file with the correct name and other contents is refused.
 
 **NOTE:** Without the voice codec file, the firmware is not written to the radio.
+
+**For a DM32**, the voice codec comes from the Pre-S6 Backup on this computer, and no question is displayed. If this computer has no such backup, click **Select File…** and select the Baofeng firmware file, version 050.
 
 ## Installing Sentinel6 Firmware on a New Radio
 
@@ -1142,6 +1191,24 @@ If the step "Radio ID" fails, the Sentinel6 firmware is installed, but the radio
 
 The codeplug of the TYT firmware is not used. Its channels are not copied.
 
+### Installing on a DM32
+
+Sentinel6 CPS shows a DM32 with the firmware of its manufacturer as "Radio with Baofeng firmware". The procedure is the same, with these differences:
+
+- The Radio Type is not asked. The radio reports it.
+- When "Turn off the radio. Then turn it on again." is displayed, do this. The backup starts when the radio turns on. This takes about 10 minutes.
+- Click **Continue** when the radio is in Firmware Update mode.
+- After the update, the radio starts by itself.
+- The installation takes about 15 minutes.
+
+The radio must have the Baofeng firmware version 050. With a different version, the installation stops after the backup, and no data is written to the radio.
+
+If the transfer of the firmware stops, do these steps:
+
+1. Click **Radio**, then **Install Sentinel6 Firmware…**.
+2. Click **Complete**.
+3. Put the radio in Firmware Update mode, then click **Continue**. The firmware is sent again.
+
 ### The Pre-S6 Backup
 
 The CPS makes a Pre-S6 Backup before it installs Sentinel6 for the first time. It is in the folder `pre-s6-backups` in the data folder of Sentinel6 CPS. It is a full copy of the memory of the radio, with the encryption keys of the TYT codeplug.
@@ -1149,6 +1216,8 @@ The CPS makes a Pre-S6 Backup before it installs Sentinel6 for the first time. I
 **CAUTION:** Keep this backup in a safe place. Do not delete it.
 
 The Pre-S6 Backup is necessary to put the TYT firmware back on the radio. See "Restoring the OEM Firmware".
+
+**For a DM32**, the Pre-S6 Backup also holds the Baofeng firmware.
 
 ## Restoring the OEM Firmware
 
@@ -1231,6 +1300,19 @@ Factory Defaults puts the TYT firmware and the TYT fonts on the radio, from the 
 
 If Factory Defaults stops after the TYT firmware was written, turn on the radio in normal mode. Then click **Restore to OEM Firmware…** again. Only the erase is done again.
 
+### Restoring a DM32
+
+**Restore to OEM Firmware…** puts the Baofeng firmware back on a DM32. The procedure is the same, with these differences:
+
+- **Pre-S6 Backup**: no firmware file is necessary. The Baofeng firmware comes from the Pre-S6 Backup. The newest Pre-S6 Backup of the radio is used.
+- **Baofeng Firmware File** is displayed in place of **Factory Defaults**. Use this way when the radio has no Pre-S6 Backup. The Baofeng codeplug from before the install is still in the radio. Sentinel6 CPS accepts one firmware file only: Baofeng firmware 050 for the DM-32UV, with the same content as the firmware that Sentinel6 CPS knows. A different file is not accepted, also if it comes from Baofeng. Keep the Pre-S6 Backup: it is the sure way back.
+- Click **Continue** when the radio is in Firmware Update mode.
+- After the Baofeng firmware is written, the radio starts by itself.
+- In the step "Write Pre-S6 Backup" or "Erase Sentinel6 Data", turn off the radio. Then turn it on again. The step starts when the radio is on.
+- After the result is displayed, turn the radio off and on again.
+
+If the restore stops after the transfer started, click **Restore to OEM Firmware…** again. The steps that are not complete are done again.
+
 ## Recovering a Radio
 
 Writes firmware to a radio that does not start in normal mode.
@@ -1261,6 +1343,8 @@ Writes firmware to a radio that does not start in normal mode.
 **WARNING:** If the radio has a Pre-S6 Backup, the radio is compared with it before the firmware is written. Without a Pre-S6 Backup, a radio in Firmware Update mode cannot be identified. Make sure that the connected radio is the radio of the selected Radio Profile. Firmware of the wrong radio type can make the radio unserviceable.
 
 **NOTE:** A backup cannot be taken in Firmware Update mode. A Recover does not change the codeplug.
+
+**For a DM32**, connect the programming cable with the radio off. Start with step 2. Put the radio in Firmware Update mode when the instruction is displayed, then click **Continue**. The radio starts by itself after the update.
 
 ## Fleet
 
@@ -1302,13 +1386,33 @@ All data is in the folder **Sentinel6CPS** in your home folder.
 | The folder **firmware** | The firmware that you got with Check for New Firmware or imported from a file. |
 | The folder **codec** | The voice codec file of the radio manufacturer. |
 | The folder **wmm** | A newer magnetic model, if you got one. |
-| The folder **logs** | A record of each Recover. |
+| The folder **logs** | A record of each Recover, and the time of each step for a DM32. |
 | The Radio Profile file | The Radio Profiles of all radios. |
 | The settings file | Your selection for **Set Clock at Write**. |
+| The file **firmware-sources.txt** | The web address for new firmware and new versions of Sentinel6 CPS. You can change it. |
 | The file **write-check.log** | A record of each part of a Write or a Restore that failed its check: the addresses, and how many bits were different. It contains no data of the radio. |
 | Files with the type **.s6keys** | The exported Encryption Keys, where you saved them. |
 
 **CAUTION:** The backups, the Pre-S6 Backups and the exported keys contain key data. Make a copy of the folder on a safe drive. Do not put the folder in a public place.
+
+## Updating Sentinel6 CPS
+
+Installs a newer version of Sentinel6 CPS from Sentinel6 Systems. Sentinel6 CPS looks for it only when you select this command.
+
+**Procedure:**
+
+1. Select **Help → Update Sentinel6 CPS**.
+   If there is a newer version, its number is displayed.
+2. Click **Update**.
+   If the codeplug or the keys have changes that are not saved, a question is displayed. Click **Cancel** to save them first.
+3. Wait until the new version starts.
+   To stop, click **Cancel** while the file comes in.
+
+The new version takes the place and the file name of the old one, so your shortcuts still work. The version number is in **Help → About Sentinel6 CPS**. The codeplugs, backups and settings do not change. If the new version does not start, you still have the old one.
+
+If this computer has no Internet, get two files from the Sentinel6 Systems page on GitHub on a different computer. One is the Sentinel6 CPS file. The other has the same name with .sig at the end. Put them in one folder on this computer. Then click **Select File…** and select the Sentinel6 CPS file.
+
+**NOTE:** Sentinel6 CPS accepts only a newer version that Sentinel6 Systems signed. The command is not in the menu if you started Sentinel6 CPS from its source files.
 
 ## Troubleshooting
 
@@ -1322,9 +1426,13 @@ Perform these steps:
 - Select **Radio → Refresh**, or press F5.
 - Use a different USB port of the computer.
 
-### The firmware is not recognized
+### "Radio not recognized" is displayed
 
-The radio has firmware that is not Sentinel6 firmware, or a release that is newer than this version of Sentinel6 CPS. No data is written to such a radio.
+The radio does not have Sentinel6 firmware, or the cable is connected to a different device. Sentinel6 CPS works with each Sentinel6 firmware.
+
+### "Update Sentinel6 CPS" is displayed
+
+The firmware on the radio is newer than this version of Sentinel6 CPS and keeps its data in a different way. You can read the radio. To write to it, select **Help → Update Sentinel6 CPS** first.
 
 ### "This radio has no Radio Profile" is displayed
 
@@ -1333,10 +1441,6 @@ Select **Radio → Save Radio Profile…** See "Saving a Radio Profile".
 ### A command is dimmed
 
 Put the pointer on the command. The hover text tells why the command is off and what to do.
-
-### The Firmware Version is "not confirmed"
-
-The version text of the radio is recognized, but the date of the firmware is not. The date is learned at the first update with that update package. Read the notes in the **Radio** view.
 
 ### A caution about the wrong firmware is displayed
 
@@ -1400,7 +1504,7 @@ Perform the firmware update again with the same update package. If the radio doe
 | **Set Clock at Write** | | Sets the radio's clock from this computer's clock at each Write and Restore. |
 | **Update Firmware…** | | Writes firmware from the firmware list to the radio. |
 | **Recover…** | | Writes firmware to a radio that does not start in normal mode. |
-| **Install Sentinel6 Firmware…** | | Makes a backup of a radio with TYT firmware, then writes the Sentinel6 firmware to it. |
+| **Install Sentinel6 Firmware…** | | Makes a backup of a radio with the firmware of its manufacturer, then writes the Sentinel6 firmware to it. |
 | **Restore to OEM Firmware…** | | Puts the OEM firmware back on a Sentinel6 radio, from its Pre-S6 Backup or with Factory Defaults. |
 | **Save Radio Profile…** | | Saves the name and the radio type of the radio. |
 | **Refresh** | F5 | Examines the connection to the radio again. |
@@ -1430,4 +1534,5 @@ Perform the firmware update again with the same update package. If the radio doe
 | **User Guide** | F1 | Opens this guide. |
 | **Set Up This Computer…** | | Linux: gives your user account access to the radio. Windows: loads the Windows driver to connect to the radio in Firmware Update mode. |
 | **Check for a Newer Magnetic Model** | | Looks on the Internet for a newer World Magnetic Model. |
+| **Update Sentinel6 CPS** | | Looks on the Internet for a newer version of Sentinel6 CPS. |
 | **About Sentinel6 CPS** | | Displays the version. |

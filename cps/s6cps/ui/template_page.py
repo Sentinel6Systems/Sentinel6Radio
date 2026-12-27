@@ -64,7 +64,7 @@ class RadioScreenPanel(QtWidgets.QWidget):
 
 
 class ModeDelegate(QtWidgets.QStyledItemDelegate):
-    """The Channels table, as the radio card: the mode badge (FM, FMN, DMR, SPDR) alone in
+    """The Channels table, as the radio card: the mode badge (FM, FMN, DMR, SPDR, SPDR+) alone in
     the Type column (no text after it; the text stays
     in the cell for the editor), and a strip in the mode colour at the left edge of the row.
     The badge text is in column 0's UserRole; the colours come from theme.MODE_COLOURS."""
@@ -487,7 +487,7 @@ class EntryDialog(QtWidgets.QDialog):
     @staticmethod
     def combo(choices, current, keep=False):
         """`keep`: a value that the list does not offer stays in the list, so the form does not change it."""
-        box = QtWidgets.QComboBox()
+        box = QuietCombo()
         box.addItems(choices)
         if keep and current not in choices:
             box.addItem(current)
@@ -524,6 +524,10 @@ class EntryDialog(QtWidgets.QDialog):
         super().accept()
 
 
+SPDR_RATE_HINT = ("The voice data rate of this channel, in bits per second. 1600 is the standard. "
+                  "3200 uses both time slots.")
+
+
 class ChannelDialog(EntryDialog):
     def __init__(self, parent, entry, lists, check, colours):
         super().__init__(parent, "Channel", check, colours)
@@ -553,8 +557,10 @@ class ChannelDialog(EntryDialog):
         self.contact = self.combo(contacts, current(lists["contacts"], v["contact"]))
         self.group_list = self.combo(groups, current(lists["rx_group_lists"], v["group_list"]))
         self.encryption = self.combo(form.ENCRYPTION, v["encryption"], keep=True)
-        self.rx_tone = QtWidgets.QLineEdit(v["rx_tone"])
-        self.tx_tone = QtWidgets.QLineEdit(v["tx_tone"])
+        self.spdr_rate = self.combo(form.SPDR_RATES, v["spdr_rate"])
+        self.spdr_rate.setToolTip("<qt>%s</qt>" % SPDR_RATE_HINT)
+        self.rx_tone = self.combo(form.TONES, v["rx_tone"], keep=True)
+        self.tx_tone = self.combo(form.TONES, v["tx_tone"], keep=True)
         for box in (self.rx_tone, self.tx_tone):
             box.setToolTip("None, a CTCSS frequency (CTCSS 88.5) or a DCS code (DCS 065N).")
         self.bandwidth = self.combo(form.BANDWIDTHS, v["bandwidth"])
@@ -581,13 +587,15 @@ class ChannelDialog(EntryDialog):
             one.setToolTip("<qt>%s</qt>" % CHANNEL_NAME_HINT)
         self.digital = (("Color Code", self.colour_code), ("Time Slot", self.slot), ("Contact", self.contact),
                         ("RX Group List", self.group_list), ("Encryption", self.encryption))
+        self.spdr = (("SPDR Rate", self.spdr_rate),)
         self.analog = (("RX Tone", self.rx_tone), ("TX Tone", self.tx_tone),
                        ("Bandwidth (kHz)", self.bandwidth), ("Squelch", self.squelch))
-        for text, box in self.digital + self.analog + (
+        for text, box in self.digital + self.spdr + self.analog + (
                 ("Admit Criteria", self.admit), ("Channel Power", self.power), ("Time-Out Timer", self.tot),
                 ("Zone Scan Skip", self.zone_skip)):
             self.form.addRow(text, box)
         self.type.currentTextChanged.connect(self.show_type)
+        self.spdr_rate.currentTextChanged.connect(self.show_slot)
         self.show_type()
 
     def show_type(self):
@@ -609,13 +617,23 @@ class ChannelDialog(EntryDialog):
         for value, text in form.admit_choices(digital):
             self.admit.addItem(text, value)
         self.admit.setCurrentIndex(max(0, self.admit.findData(wanted)))
-        for rows, visible in ((self.digital, digital), (self.analog, not digital)):
+        for rows, visible in ((self.digital, digital), (self.spdr, spdr), (self.analog, not digital)):
             for _, box in rows:
-                try:
-                    self.form.setRowVisible(box, visible)
-                except AttributeError:              # an older Qt: show the row, but not for use
-                    box.setEnabled(visible)
+                self.show_row(box, visible)
+        self.show_slot()
+
+    def show_slot(self):
+        """An SPDR channel at 3200 uses both time slots: no Time Slot. The value stays in its box."""
+        kind = self.type.currentText()
+        both = kind == "SPDR" and form.rate_value(self.spdr_rate.currentText()) == tp.cp.SPDR_RATE_BOTH_SLOTS
+        self.show_row(self.slot, form.MODE_OF[kind] in tp.cp.DIGITAL and not both)
         self.adjustSize()
+
+    def show_row(self, box, visible):
+        try:
+            self.form.setRowVisible(box, visible)
+        except AttributeError:                      # an older Qt: show the row, but not for use
+            box.setEnabled(visible)
 
     @staticmethod
     def offer(box, choices):
@@ -635,8 +653,8 @@ class ChannelDialog(EntryDialog):
             "colour_code": self.colour_code.value(), "slot": self.slot.currentText(),
             "contact": form.choice_number(self.contact.currentText()),
             "group_list": form.choice_number(self.group_list.currentText()),
-            "encryption": self.encryption.currentText(),
-            "rx_tone": self.rx_tone.text(), "tx_tone": self.tx_tone.text(),
+            "encryption": self.encryption.currentText(), "spdr_rate": self.spdr_rate.currentText(),
+            "rx_tone": self.rx_tone.currentText(), "tx_tone": self.tx_tone.currentText(),
             "bandwidth": self.bandwidth.currentText(),
             "power": self.power.currentData(), "tot": self.tot.currentData(),
             "squelch": self.squelch.currentData(), "zone_skip": self.zone_skip.isChecked(),
@@ -860,6 +878,7 @@ class TemplatePage(QtWidgets.QWidget):
         self.base = None                # the same, as it was opened, read or saved
         self.saved = None               # the Template as it is in the file
         self.origin = None              # where the codeplug came from, in words
+        self.radio_has = None           # after a Read or a Write: (unit, its codeplug record or None, the codeplug)
         self.tables = {}
         self.channel_sort = None        # (column name, descending) of a heading click, or None: number order
         self.compared = None            # (differs, problems of the lists): found again after each refresh
@@ -947,7 +966,8 @@ class TemplatePage(QtWidgets.QWidget):
         box.addWidget(self.radio_write)
         box.addLayout(fields)
         box.addWidget(label("If the option is off, a Write keeps the Radio ID and the Radio Alias that the radio has. "
-                            "The option goes off after each Write and after each Read. "
+                            "The option goes on when you type in these fields. It goes off after each Write "
+                            "and after each Read. "
                             "The Radio ID and the Radio Alias are not saved with the codeplug.", "note", wrap=True))
         self.identity_problem = label("", "problem", wrap=True)
         self.identity_problem.setVisible(False)
@@ -967,8 +987,8 @@ class TemplatePage(QtWidgets.QWidget):
         box.addWidget(self.settings_write)
         self.settings_note = label(words.SETTINGS_NONE, "note", wrap=True)
         box.addWidget(self.settings_note)
-        self.buttons_note = label("The functions work on the channel screen of the radio. A side button that is held "
-                                  "together with a key does what it did before.", "note", wrap=True)
+        self.buttons_note = label("The functions work on the channel screen and on the VFO screen of the radio. "
+                                  "A side button that is held together with a key does what it did before.", "note", wrap=True)
         box.addWidget(self.buttons_note)
         self.setting_boxes, self.setting_labels = {}, {}
         self.setting_groups = []
@@ -1005,8 +1025,8 @@ class TemplatePage(QtWidgets.QWidget):
             box.addWidget(page)
         box.addStretch(1)
         self.radio_write.toggled.connect(self.radio_edited)
-        self.radio_id.textEdited.connect(self.radio_edited)
-        self.radio_alias.textEdited.connect(self.radio_edited)
+        self.radio_id.textEdited.connect(self.identity_edited)
+        self.radio_alias.textEdited.connect(self.identity_edited)
         self.stack.addWidget(general)
         self.keys_page = KeysPage(host)         # Encryption Keys: their own file, not part of the Template
         self.stack.addWidget(self.keys_page)
@@ -1132,6 +1152,7 @@ class TemplatePage(QtWidgets.QWidget):
         self.template = codeplug
         self.base = copy.deepcopy(codeplug)
         self.origin = origin
+        self.radio_has = None
         self.refresh()
 
     def keep_changes(self, what, go="Replace"):
@@ -1209,6 +1230,31 @@ class TemplatePage(QtWidgets.QWidget):
         else:
             origin = "read from radio %s%s" % (r["radio_id"], " (%s)" % r["label"] if r.get("label") else "")
         self.take(actions.codeplug_of(read), origin)
+        if r.get("unit") and not getattr(read, "empty", False):
+            self.radio_has = (r["unit"], actions.radio_record(read), copy.deepcopy(self.template))
+
+    def record_for(self, unit, settings=True):
+        """The codeplug record for a Write of a codeplug that is not a saved one (actions.write_connected). As it
+        was read or written last: the radio keeps its record, and a different radio gets a copy of it. With a
+        change: no record, or only the Codeplug Display Name that was entered (revision 0: not a saved
+        revision). `settings` False: the Write does not send the settings."""
+        if self.radio_has is not None:
+            of, record, has = self.radio_has
+            if ((self.template.get("display_name") or "") == (has.get("display_name") or "")
+                    and (not settings or values(self.template.get("settings")) == values(has.get("settings")))
+                    and tp.same(self.lists(), template.lists_of(has))):
+                return actions.KEEP_RECORD if unit and unit == of else record or actions.NO_RECORD
+        name = template.display_name(self.template, "")
+        return (name, 0, None) if name else actions.NO_RECORD
+
+    def note_written(self, unit, record):
+        """A Write of a codeplug that is not a saved one is completed."""
+        if record is actions.KEEP_RECORD:
+            record = self.radio_has[1]
+        now = copy.deepcopy(self.template)
+        if not (now.get("settings") or {}).get("write"):        # not sent: the radio has the settings it had
+            now["settings"] = (self.radio_has[2] if self.radio_has else {}).get("settings")
+        self.radio_has = (unit, None if record is actions.NO_RECORD else record, now)
 
     def written(self):
         """A Write is completed: both options go off."""
@@ -1251,16 +1297,26 @@ class TemplatePage(QtWidgets.QWidget):
             connected = said                # a radio on a cable says its type; it needs no Radio Profile for that
         if connected in tp.cp.POWER_LEVELS:
             return connected
-        unit = ((self.template or {}).get("source") or {}).get("unit")
+        unit = template.source_of(self.template).get("unit")
         try:
             entry = actions._radios().get(unit) if unit else None
         except actions.ActionError:
             entry = None
         return entry["variant"] if entry and entry.get("variant") in tp.cp.POWER_LEVELS else "5w"
 
+    gps = None                  # the answer that the settings are shown for
+
+    def radio_gps(self):
+        """False: the connected radio says that it has no GPS receiver. True: it has one. None: not known."""
+        return getattr(getattr(getattr(self.host, "status", None), "identity", None), "gps", None)
+
     def show_power_names(self, redraw=False):
-        """The Channel Power levels of this type of radio: 4 on a 5 W radio, 5 on a 10 W radio."""
-        variant = self.radio_variant()
+        """The Channel Power levels of this type of radio: 4 on a 5 W radio, 5 on a 10 W radio.
+        And only the settings that the radio uses."""
+        variant, gps = self.radio_variant(), self.radio_gps()
+        if gps != self.gps:
+            self.gps = gps
+            self.show_settings_of(variant)
         if variant == getattr(self, "power_names", None):
             return
         self.power_names = variant
@@ -1273,18 +1329,32 @@ class TemplatePage(QtWidgets.QWidget):
         """Only the settings that this Radio Type uses are shown."""
         for name, one in self.setting_boxes.items():
             for part in (one, self.setting_labels[name]):
-                part.setVisible(st.used(name, variant))
-            if isinstance(one, QtWidgets.QComboBox) and name in st.VALUE_HINTS:     # hints for the lines of the list
-                hints = st.value_hints(name, variant)
-                for row in range(one.count()):
-                    about = hints.get(one.itemData(row))
-                    one.setItemData(row, "<qt>%s</qt>" % html.escape(about) if about else None,
-                                    Qt.ItemDataRole.ToolTipRole)
+                part.setVisible(st.used(name, variant, self.gps))
         self.buttons_note.setVisible(self.group == st.GROUPS[-1] and st.used("sb1_short", variant))
+        self.show_gps_choices(variant)
         for frame, names in self.setting_parts:
-            frame.setVisible(any(st.used(name, variant) for name in names))
+            frame.setVisible(any(st.used(name, variant, self.gps) for name in names))
         for page, group in zip(self.setting_groups, st.GROUPS):
-            page.setVisible(group == self.group and any(st.used(f[0], variant) for f in st.FIELDS if f[1] == group))
+            page.setVisible(group == self.group and any(st.used(f[0], variant, self.gps)
+                                                              for f in st.FIELDS if f[1] == group))
+
+    def show_gps_choices(self, variant):
+        """The GPS values that this Radio Type has. No value of the codeplug changes."""
+        field, one = next(f for f in st.FIELDS if f[0] == "gps"), self.setting_boxes["gps"]
+        offered = st.choices(field, variant)
+        settings = (self.template or {}).get("settings") or {}
+        value = st.shown("gps", settings.get("gps"), variant)
+        if value is not None and value not in offered:         # a value that the radio's menu does not give
+            offered = offered + [value]
+        one.blockSignals(True)
+        if [one.itemData(n) for n in range(one.count())] != offered:
+            one.clear()
+            for each in offered:
+                one.addItem(st.value_text(field, each), each)
+        one.setCurrentIndex(one.findData(value) if value is not None else -1 if settings else 0)
+        one.blockSignals(False)
+        for part in (one, self.setting_labels["gps"]):
+            part.setToolTip("<qt>%s</qt>" % html.escape(st.hint("gps", variant)))
 
     def settings_edited(self, *_):
         """A radio setting changed."""
@@ -1322,6 +1392,13 @@ class TemplatePage(QtWidgets.QWidget):
         self.compared = None
         self.show_state()
 
+    def identity_edited(self, *_):
+        """The Radio ID or the Radio Alias was typed: its option goes on. It can be turned off again."""
+        self.radio_write.blockSignals(True)
+        self.radio_write.setChecked(True)
+        self.radio_write.blockSignals(False)
+        self.radio_edited()
+
     def radio_edited(self, *_):
         """The Radio ID, the Radio Alias or their option changed."""
         if self.template is None:
@@ -1349,12 +1426,10 @@ class TemplatePage(QtWidgets.QWidget):
         wrong = tp.radio_problems((tpl or {}).get("radio"))
         self.identity_problem.setText("\n".join(wrong))
         self.identity_problem.setVisible(bool(wrong))
-        on = self.radio_write.isChecked()
-        self.radio_id.setEnabled(on)
-        self.radio_alias.setEnabled(on)
         self.host.update_commands()
 
     def refresh(self):
+        self.settle_cell()
         tpl = self.template
         self.compared = None
         self.stack.setEnabled(tpl is not None or self.stack.currentIndex() == len(TABS) + 1)
@@ -1394,8 +1469,9 @@ class TemplatePage(QtWidgets.QWidget):
                 one.setCurrentIndex(-1 if missing else max(one.findData(value), 0))
         for one in boxes:
             one.blockSignals(False)
-        self.dim_settings()
         self.show_power_names()
+        self.show_gps_choices(self.radio_variant())
+        self.dim_settings()
         self.settings_note.setVisible(settings is None)
         self.settings_write.blockSignals(True)
         self.settings_write.setChecked(bool(settings and settings.get("write")))
@@ -1434,7 +1510,7 @@ class TemplatePage(QtWidgets.QWidget):
                 t.currentCellChanged.connect(lambda *_, t=t: self.close_cell(t))
                 t.currentCellChanged.connect(lambda *_: self.show_screen())
             else:
-                t.itemDoubleClicked.connect(lambda item, k=kind: self.edit(k))
+                t.itemDoubleClicked.connect(lambda item, k=kind: QtCore.QTimer.singleShot(0, lambda: self.edit(k)))
             if kind == "channels":               # the radio's mode badge and strip (theme.MODE_COLOURS)
                 for row, entry in enumerate(entries):
                     t.item(row, 0).setData(Qt.ItemDataRole.UserRole, form.mode_badge(entry))
@@ -1521,14 +1597,22 @@ class TemplatePage(QtWidgets.QWidget):
         t.click_timer.start()
 
     def channel_window(self, t):
-        t.click_timer.stop()
-        self.close_cell(t)
-        self.edit("channels")
-        try:                                # the table can have been replaced after a change
+        """A double click: the Channel window. Each window that a double click on a list opens comes from
+        a timer, not inside the event of the list: while the window is open, a radio that is connected or
+        a Read that ends replaces the list, and Qt must not go back into a list that is deleted."""
+        def quiet():
             t.click_timer.stop()
             t.quiet_until = time.monotonic() + QtWidgets.QApplication.doubleClickInterval() / 1000
-        except RuntimeError:
-            pass
+
+        def show():
+            self.edit("channels")
+            try:                            # the table can have been replaced after a change
+                quiet()
+            except RuntimeError:
+                pass
+        quiet()                             # the release of the double click is not a click on a cell
+        self.close_cell(t)
+        QtCore.QTimer.singleShot(0, show)
 
     def edit_cell(self, t, row, column):
         """An editor in the cell: a list, or a line to type in. The number, and a field
@@ -1546,9 +1630,9 @@ class TemplatePage(QtWidgets.QWidget):
 
         def commit(text):
             if done[0]:                     # a line gives editingFinished more than one time
-                return
+                return True
             done[0] = True
-            self.commit_cell(t, row, column, entry, name, current, text)
+            return self.commit_cell(t, row, column, entry, name, current, text)
 
         if choices is form.TYPED:
             box = QtWidgets.QLineEdit(current)
@@ -1556,6 +1640,7 @@ class TemplatePage(QtWidgets.QWidget):
                 box.setMaxLength(tp.NAME_SIZE)
             box.editingFinished.connect(lambda: commit(box.text()))
             self.place_editor(t, row, column, box)
+            t.finish = lambda: commit(box.text())
             box.setFocus()
             box.selectAll()
         else:
@@ -1566,9 +1651,10 @@ class TemplatePage(QtWidgets.QWidget):
             box.setCurrentText(current)
             box.activated.connect(lambda i: commit(box.itemText(i)))
             self.place_editor(t, row, column, box)
+            t.finish = lambda: commit(current)          # nothing was selected: no change
             box.setFocus()
             box.showPopup()
-        t.editing = (row, column)
+        t.editing, t.edited, t.editor = (row, column), entry, box
         escape = QtGui.QShortcut(QtGui.QKeySequence(Qt.Key.Key_Escape), box)     # Escape: no change
         escape.setContext(Qt.ShortcutContext.WidgetShortcut)
         escape.activated.connect(lambda: (done.__setitem__(0, True), self.close_cell(t)))
@@ -1600,19 +1686,53 @@ class TemplatePage(QtWidgets.QWidget):
             except RuntimeError:            # the table was replaced
                 pass
 
+    def end_edit(self):
+        """Ends an open cell editor before a command, as Enter does. False: the value is not correct (its
+        message comes next)."""
+        t = self.tables.get("channels")
+        return t is None or getattr(t, "editing", None) is None or t.finish()
+
+    def settle_cell(self):
+        """The list is replaced now. An open editor first keeps its value, if its channel is still the
+        same. If not (a Read ended), the editor must not put the old channel into the new codeplug."""
+        t = self.tables.get("channels")
+        if t is None or getattr(t, "editing", None) is None:
+            return
+        try:
+            if any(c == t.edited for c in (self.template or {}).get("channels") or []):
+                t.finish()
+            else:
+                t.editor.blockSignals(True)
+        except RuntimeError:                # the editor is deleted already
+            pass
+        t.editing = None
+
     def commit_cell(self, t, row, column, entry, name, current, text):
+        """True: the value is kept, or did not change. False: it is not correct."""
         if text.strip() == current.strip():
-            return QtCore.QTimer.singleShot(0, lambda: self.close_cell(t))
+            QtCore.QTimer.singleShot(0, lambda: self.close_cell(t))
+            return True
         try:
             new = form.channel_cell(entry, name, text)
             wrong = self.problem_of("channels", new, entry["number"])
         except form.FormError as e:
             wrong = str(e)
         if wrong:
-            QtCore.QTimer.singleShot(0, lambda: self.close_cell(t))
-            QtWidgets.QMessageBox.warning(self, "Channel", wrong)
-            return
+            QtCore.QTimer.singleShot(0, lambda: self.refuse_cell(t, wrong))
+            return False
         self.save_entry("channels", new, entry["number"])
+        return True
+
+    def refuse_cell(self, t, wrong):
+        """The message for a value that is not correct. Not inside the signal of the editor: the message
+        runs its own event loop, which deletes the closed editor. Qt then went back into the event of a
+        deleted widget: CPS 1.5.0 crashed after the message when Tab or a click ended the edit."""
+        self.close_cell(t)
+        try:
+            t.click_timer.stop()            # no editor of a next cell below the message
+        except RuntimeError:
+            pass
+        QtWidgets.QMessageBox.warning(self, "Channel", wrong)
 
     def problem_of(self, kind, new, was):
         """The first problem of entry `new` in the lists, or None."""
@@ -1783,7 +1903,7 @@ class TemplatePage(QtWidgets.QWidget):
     def move_channels(self, by):
         """Move Up (-1) or Move Down (1): the selected channels change place with the next one."""
         numbers = self.selected_numbers()
-        if not numbers:
+        if not numbers or not self.end_edit():
             return
         if self.channel_sort:
             self.host.show_progress(form.MOVE_ONLY_IN_ORDER)
@@ -1927,16 +2047,15 @@ class TemplatePage(QtWidgets.QWidget):
             return
         self.after_save()
 
-    def save_as(self, note=None):
+    def save_as(self):
         """Save Codeplug As: the file window of the system, as for Open Codeplug.
-        The file name is the Codeplug Name. `note`: the title of the window (Write: the codeplug is
-        saved before the Write). True when it was saved."""
+        The file name is the Codeplug Name. True when it was saved."""
         if self.template is None:
             return False
         title = "Save Codeplug As"
         start = paths.make_private_dir(template.folder()) / (self.name + template.EXT if self.saved else "")
         while True:
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, note or title, str(start),
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, title, str(start),
                                                             "Codeplug (*%s)" % template.EXT)
             if not path:
                 return False
@@ -1974,6 +2093,7 @@ class TemplatePage(QtWidgets.QWidget):
         self.template.update(revision=self.saved["revision"], saved=self.saved["saved"])
         self.base = copy.deepcopy(self.template)
         self.origin = "Template"
+        self.radio_has = None
         self.refresh()
         self.host.template_saved()
 

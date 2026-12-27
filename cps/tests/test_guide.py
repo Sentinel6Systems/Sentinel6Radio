@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Sentinel6 Systems
 """The User Guide (Help > User Guide) follows the wording rules and names the commands as the window does."""
 
+import no_radio        # noqa: F401  first: no test reaches a real radio
 import re
 import unittest
 from pathlib import Path
