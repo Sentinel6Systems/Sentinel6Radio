@@ -118,6 +118,8 @@ bool HRC6000CallInEitherSlot(void); // S6 1.5.2: SPDR at 3200
 void HRC6000SpdrBothTick(uint32_t now); // S6 1.5.2: SPDR at 3200, each ms
 void HRC6000CallForget(void); // S6 1.5.1: at a channel change
 bool HRC6000CallIsHeard(void); // S6 1.5.1: not muted
+bool HRC6000CallHasOtherKey(void); // S6 1.5.2: known: the channel cannot play this call of its own type
+bool HRC6000CallIsSpdr(void); // S6 1.5.2: the call being received is an SPDR call, on any channel
 bool HRC6000CallCannotPlay(void); // S6 1.5.2: known to stay muted
 bool HRC6000CCIsHeld(void);
 void HRC6000SetDmrRxGain(int8_t gain);

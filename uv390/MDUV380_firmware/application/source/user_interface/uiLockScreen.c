@@ -34,6 +34,7 @@ enum LOCK_STATE { LOCK_NONE = 0x00, LOCK_KEYPAD = 0x01, LOCK_PTT = 0x02, LOCK_BO
 
 static void updateScreen(bool update);
 static void handleEvent(uiEvent_t *ev);
+static void uiLockScreenUnlock(void);
 
 static bool lockDisplayed = false;
 static const uint32_t TIMEOUT_MS = 1000; // TYT project: "Unlocked" (was 500)
@@ -41,8 +42,8 @@ static const uint32_t TIMEOUT_LOCKED_MS = 4000; // TYT project: the locked messa
 static int lockState = LOCK_NONE;
 bool lockscreenIsRearming = false;
 
-// TYT project: unlocking with the key that has the Keypad Lock function (* or #) is a hold of its own:
-// the key is held for TYT_UNLOCK_HOLD_MS while a bar fills on the locked message. A release before the end cancels.
+// S6 1.5.2 (spec 4.4): only the * key locks and unlocks, and a locked keypad unlocks only with a hold of its
+// own, also after Auto Lock: * is held for TYT_UNLOCK_HOLD_MS while a bar fills on the locked message. A release before the end cancels.
 #define TYT_UNLOCK_HOLD_MS  4000U
 #define TYT_UNLOCK_BAR_X    20
 #define TYT_UNLOCK_BAR_Y    112
@@ -84,11 +85,9 @@ static void tytUnlockBarDraw(int16_t fill)
 // Called on every tick of the locked message. True when the keypad was unlocked.
 static bool tytUnlockHoldTick(uint32_t now, uint32_t *messageTimer)
 {
-	uint32_t unlockKey = ((tytButtonsGet(TYT_BTN_STAR_LONG) == TYT_FN_KEYPAD_LOCK) ? KEY_STAR :
-			((tytButtonsGet(TYT_BTN_HASH_LONG) == TYT_FN_KEYPAD_LOCK) ? KEY_HASH : 0U));
 	uint32_t key;
 
-	if ((keypadLocked == false) || (unlockKey == 0U))
+	if (keypadLocked == false)
 	{
 		tytUnlockHoldStart = 0;
 		return false;
@@ -98,14 +97,14 @@ static bool tytUnlockHoldTick(uint32_t now, uint32_t *messageTimer)
 
 	if (tytUnlockNeedsRelease)
 	{
-		if (key == unlockKey)
+		if (key == S6_LOCK_KEY)
 		{
 			return false;
 		}
 		tytUnlockNeedsRelease = false;
 	}
 
-	if ((key == unlockKey) && ((buttonsRead() & (BUTTON_SK1 | BUTTON_SK2 | BUTTON_PTT)) == 0))
+	if ((key == S6_LOCK_KEY) && ((buttonsRead() & (BUTTON_SK1 | BUTTON_SK2 | BUTTON_PTT)) == 0))
 	{
 		uint32_t elapsed;
 
@@ -224,8 +223,7 @@ static void redrawScreen(bool update, bool state)
 		displayPrintCentered(16, buf, FONT_SIZE_3);
 		displayPrintCentered(32, currentLanguage->locked, FONT_SIZE_3);
 		// TYT project: the press that unlocks, by the button table; larger text
-		displayPrintCentered(DISPLAY_SIZE_Y - 56, ((tytButtonsGet(TYT_BTN_STAR_LONG) == TYT_FN_KEYPAD_LOCK) ? "Hold *" :
-				((tytButtonsGet(TYT_BTN_HASH_LONG) == TYT_FN_KEYPAD_LOCK) ? "Hold #" : "Side Button 2+*")), FONT_SIZE_3); // S6 1.3.47: "Hold * to unlock"; the bar shows how long
+		displayPrintCentered(DISPLAY_SIZE_Y - 56, S6_LOCK_KEY_TEXT, FONT_SIZE_3); // S6 1.3.47: "Hold * to unlock"; the bar shows how long
 		displayPrintCentered(DISPLAY_SIZE_Y - 36, currentLanguage->to_unlock, FONT_SIZE_3);
 #else
 		displayPrintCentered(6, buf, FONT_SIZE_3);
@@ -319,16 +317,9 @@ static void updateScreen(bool updateOnly)
 
 static void handleEvent(uiEvent_t *ev)
 {
-
 	if ((ev->events & FUNCTION_EVENT) && (ev->function == FUNC_REDRAW))
 	{
 		updateScreen(false);
-		return;
-	}
-
-	if (KEYCHECK_DOWN(ev->keys, KEY_STAR) && BUTTONCHECK_DOWN(ev, BUTTON_SK2))
-	{
-		uiLockScreenUnlock();
 	}
 }
 
@@ -343,8 +334,8 @@ void uiLockScreenDismissForKnob(void)
 	}
 }
 
-// TYT project: unlock the keypad and the PTT and show it (also used by the programmable buttons)
-void uiLockScreenUnlock(void)
+// TYT project: unlock the keypad and the PTT and show it, after the hold only
+static void uiLockScreenUnlock(void)
 {
 
 	keypadLocked = false;

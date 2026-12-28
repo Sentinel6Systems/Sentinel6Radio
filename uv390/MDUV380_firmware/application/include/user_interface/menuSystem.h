@@ -230,6 +230,7 @@ void uiChannelModeStopScanning(void);
 bool uiChannelModeScanIsActive(void);
 bool uiChannelModeScanIsAway(void);
 bool uiChannelModeScanShowsOther(void); // S6 1.3.22
+bool uiChannelModeLoadsSelected(void); // S6 1.5.2
 void uiChannelModeHeaderDraw(bool redrawOnly, bool forceBatteryDisplay); // S6 1.3.31
 bool uiChannelModeShownChannelSkipped(void); // S6 1.3.26: SKIP on the card
 int16_t uiChannelModeCardChannel(void); // S6 1.3.27: the codeplug number of the channel on the card, 0 if none
@@ -253,6 +254,7 @@ bool uiChannelModeIsScanning(void);
 void uiChannelInitializeCurrentZone(void);
 
 
+void uiCPSStart(void);
 void uiCPSUpdate(uiCPSCommand_t command, int x, int y, ucFont_t fontSize, ucTextAlign_t alignment, bool isInverted, char *szMsg);
 
 void menuSystemInit(time_t_custom UTCdateTimeInSecs);
@@ -425,7 +427,6 @@ enum
 
 extern menuDataGlobal_t 		menuDataGlobal;
 extern bool lockscreenIsRearming;
-void uiLockScreenUnlock(void); // TYT project
 void uiLockScreenRequireRelease(void); // TYT project
 void uiLockScreenDismissForKnob(void); // S6 1.3.46: the knob, free while locked, closes the lock message
 

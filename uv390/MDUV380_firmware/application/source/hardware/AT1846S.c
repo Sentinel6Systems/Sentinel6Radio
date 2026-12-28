@@ -706,7 +706,7 @@ void AT1846sSelectVoiceChannel(uint8_t channel, uint8_t *voiceGainTx, uint16_t *
 			*voiceGainTx &= 0x7f;
 
 			radioReadReg2byte(0x59, &valh, &vall);
-#warning REASON FOR HARDCODED VALUE ??
+			// The reason for the fixed value below is not known (older base code)
 			*deviation = (vall + (valh << 8)) >> 6;
 			*deviation = 0x40;
 

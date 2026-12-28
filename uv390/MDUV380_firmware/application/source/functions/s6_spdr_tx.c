@@ -250,16 +250,24 @@ void s6SpdrTxMicMute(bool mute)
 	s6MicMuted = mute;
 }
 
+// S6 1.5.2 (spec 8b.10): hrc6000Task, every tick, in every mode: when the call has ended, the encoder's memory (the last
+// sound of the call) and the microphone step's are emptied at once, not at the next call
+void s6SpdrTxEncoderClose(void)
+{
+	if (s6C2Open && ((s6Tx.active == false) || (s6C2Wanted == false)))
+	{
+		spdrC2TxClose(); // not when the receiver has the area already: it emptied it
+		s6C2Open = false;
+		memset(&s6Mic, 0, sizeof(s6Mic));
+	}
+}
+
 void s6SpdrTxEncode(void)
 {
 	// hrc6000Task only. Opening and closing the encoder happen here too, never in the interrupt.
 	if ((s6Tx.active == false) || (s6C2Wanted == false))
 	{
-		if (s6C2Open)
-		{
-			spdrC2TxClose();
-			s6C2Open = false;
-		}
+		s6SpdrTxEncoderClose();
 		soundRetrieveBuffer();
 		soundRetrieveBuffer();
 		return;

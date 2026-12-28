@@ -231,7 +231,7 @@ void radioSetFrequency(uint32_t f_in, bool Tx)
 	{
 		if (currentRadioDevice->currentBandWidthIs25kHz)
 		{
-#warning Hack for FM 25khz bandwidth, somehow needed after changes to activate both AT1846S. Needs more investigation, as it may be masking another problem
+			// Needed for FM at 25 kHz since both AT1846S are in use; the reason is not known (older base code)
 			f_in = f_in + 615; //add 6.15Khz to Tx frequency
 		}
 		else

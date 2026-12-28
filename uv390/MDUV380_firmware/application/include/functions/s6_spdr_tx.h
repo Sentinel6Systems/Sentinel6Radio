@@ -46,6 +46,7 @@ void s6SpdrTxPositionWipe(void);             // after the last burst, and when t
 void s6SpdrTxPositionDropPending(void);      // a reset of the slot machine: a packet waiting after the terminator is dropped
 void s6SpdrTxVoiceAt(uint32_t ms);           // TX screen: when the voice is to start (the end of the talk permit tone)
 uint32_t s6SpdrTxVoiceAtGet(void);
+void s6SpdrTxEncoderClose(void);             // hrc6000Task, every tick: empties the encoder when the call has ended
 void s6SpdrTxEncode(void);                   // hrc6000Task: two microphone buffers (20 ms) are waiting
 bool s6SpdrTxLineFull(void);
 

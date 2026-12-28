@@ -1973,7 +1973,7 @@ static void cpsHandleCommand(void)
 			menuTxScreenEndCall();
 			TASK_LOCK_WRITE();
 			// Show CPS screen
-			menuSystemPushNewMenu(UI_CPS);
+			uiCPSStart();
 			break;
 		case 1:
 			// Clear CPS screen

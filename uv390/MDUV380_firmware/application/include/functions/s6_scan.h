@@ -75,6 +75,8 @@ typedef struct
 // Reads one zone's entry from the block (blk may be NULL when the codeplug has none). zoneIndexNumber is the zone's
 // slot (0..67) or -1 for "All Channels". Anything missing or out of range gives the defaults: P1 Selected, 2 s.
 void s6ScanZoneConfigFromBlock(const uint8_t *blk, int len, int zoneIndexNumber, s6ScanZoneConfig_t *cfg);
+// S6 1.5.2 (spec 7): P1 is always a channel of its zone; one that is not there counts as "Selected"
+void s6ScanP1InZone(s6ScanZoneConfig_t *cfg, bool (*isInZone)(int16_t channel));
 
 typedef enum
 {
@@ -184,6 +186,26 @@ bool s6ScanMayPeek(bool sameBand, bool dmrSimplex);
 // The squelch level of the short carrier check: 0 (the band's default) for a DMR channel, as the radio judges a DMR
 // carrier; an FM channel's own level
 uint8_t s6ScanPeekSql(bool digital, uint8_t channelSql);
+
+// S6 1.5.2 (spec 6, 7): P1 has the frequency, Color Code and slot of 'home', but another key or type (DMR, SPDR). A call that
+// 'home' plays stays there. P1 takes one that 'home' cannot play and P1 can, once that has held for S6_SCAN_CANNOT_PLAY_MS.
+typedef struct
+{
+	bool spdr;
+	bool named;  // the channel names a key
+	uint8_t key; // and that key is in the radio: its number, else 0
+} s6ScanPlays_t;
+typedef struct
+{
+	bool spdr;
+	bool encrypted; // what its LC says; both false: not known yet
+	bool clear;
+	bool heard;     // it plays now
+	bool forOther;  // its talkgroup is not one of 'home'
+	bool otherKey;  // known: it cannot play on 'home'
+	uint8_t key;    // the number of its key, 0: not known
+} s6ScanCallIs_t;
+bool s6ScanP1CanTake(const s6ScanPlays_t *home, const s6ScanPlays_t *p1, const s6ScanCallIs_t *call);
 
 // S6 1.3.21: the cooldown bar. S6 1.5.2 (spec 7): at every stop of the scan. 1000 during the call; after it the part of the
 // hold still to run, in thousandths. -1: no bar (looking, after a transmission, after the knob or a key, the scan off). It

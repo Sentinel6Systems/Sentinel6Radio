@@ -36,6 +36,7 @@
 #include "functions/s6_scan.h"
 #include "functions/s6_shown.h" // S6 1.3.31
 #include "crypto/dmr_aes_hook.h" // S6 1.3.22
+#include "crypto/dmr_aes.h"
 #if defined(PLATFORM_MD9600) || defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 #include "hardware/radioHardwareInterface.h"
 #endif
@@ -113,6 +114,7 @@ static void updateQuickMenuScreen(bool isFirstRun);
 static void handleQuickMenuEvent(uiEvent_t *ev);
 
 static void scanning(void);
+static bool s6CallHeardNow(void);
 static void scanStart(bool longPressBeep);
 static void scanStop(bool loadChannel);
 static void updateTrxID(void);
@@ -127,6 +129,7 @@ static s6ScanOutput_t s6ScanOut;
 static bool s6ScanOn = false;        // S6 1.3.19: the user's Scan On/Off. While on, the scan may be paused (a key, a menu, VFO mode)
 static uint32_t s6ResumeAt;          // a paused scan looks again from then
 static bool s6AfterTx = false;       // a transmission while paused: 5 s on the selected channel after it
+static int16_t s6ShownNumber;               // channel in channelScreenChannelData
 static uint32_t s6NameUntil = 0;     // the knob's new selected channel is shown over a call elsewhere until then
 static bool s6SqlDirty = false;      // a squelch changed with Up / Down: written to its channel when the key is released
 static int16_t s6SqlIndex = 0;
@@ -527,6 +530,11 @@ void uiChannelModeLoadChannelData(bool useChannelDataInMemory)
 {
 	int previousSelectedChannelNumber = uiDataGlobal.currentSelectedChannelNumber;
 
+	if (useChannelDataInMemory == false)
+	{
+		monitorModeEnd(); // S6 1.5.2: what it changed goes back to the channel that it began on
+	}
+
 	// S6 1.3.28: a power change not yet written (SK2 still held) goes to the channel it was made on, before another loads
 	if (tytChannelPowerIsDirty)
 	{
@@ -664,6 +672,19 @@ void uiChannelModeUpdateScreen(int txTimeSecs)
 {
 	char nameBuf[NAME_BUFFER_LEN];
 
+	// S6 1.5.2 (spec 11.3): the knob's channel shows for 2 s during a call on another one: that caller is not on this card. It
+	// comes back with the channel of the call
+	if ((s6NameUntil != 0) && uiChannelModeScanShowsOther() && (s6ShownNumber == s6Scan.selected) &&
+			((uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA) || (uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA_UPDATE)))
+	{
+		if (uiDataGlobal.isDisplayingQSOData == false)
+		{
+			uiDataGlobal.displayQSOState = QSO_DISPLAY_IDLE;
+			return;
+		}
+		uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	}
+
 	// Only render the header, then wait for the next run
 	// Otherwise the screen could remain blank if TG and PC are == 0
 	// since uiDataGlobal.displayQSOState won't be set to QSO_DISPLAY_IDLE
@@ -693,15 +714,15 @@ void uiChannelModeUpdateScreen(int txTimeSecs)
 
 				if (directChannelNumber > 0)
 				{
-					snprintf(nameBuf, NAME_BUFFER_LEN, "%s %d", currentLanguage->gotoChannel, directChannelNumber);
+					snprintfCut(nameBuf, NAME_BUFFER_LEN, "%s %d", currentLanguage->gotoChannel, directChannelNumber);
 				}
 				else if (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone))
 				{
-					snprintf(nameBuf, NAME_BUFFER_LEN, "%.7s %d", currentLanguage->all_channels, codeplugGetLastUsedChannelInCurrentZone());
+					snprintf(nameBuf, NAME_BUFFER_LEN, "%.16s %d", currentLanguage->all_channels, codeplugGetLastUsedChannelInCurrentZone());
 				}
 				else
 				{
-					snprintf(nameBuf, NAME_BUFFER_LEN, "%.16s %d/%d", currentZoneName, (codeplugGetLastUsedChannelInCurrentZone() + 1), currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone);
+					snprintfCut(nameBuf, NAME_BUFFER_LEN, "%.16s %d/%d", currentZoneName, (codeplugGetLastUsedChannelInCurrentZone() + 1), currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone);
 				}
 
 				uiUtilityHomeScreenDraw(txTimeSecs, false, nameBuf);
@@ -732,6 +753,13 @@ static void handleEvent(uiEvent_t *ev)
 	return;
 #else
 
+
+	// S6 1.5.2 (spec 4.3): a key while Monitor is held ends Monitor, with or without a scan: first, while the channel that it
+	// began on is still the one loaded
+	if (monitorModeData.isEnabled && (ev->events & KEY_EVENT) && handleMonitorMode(ev))
+	{
+		return;
+	}
 
 	// S6 1.3.19: keys while the scan is on. Only its On/Off turns it off. The knob, * on a channel
 	// the scan stopped on and a Long Press of Up / Down with Squelch Up/Down are the scan's; any other key pauses it
@@ -1344,7 +1372,7 @@ bool tytButtonsRunShared(uint8_t function)
 			}
 			break;
 
-		case TYT_FN_KEYPAD_LOCK: // locks; the same press unlocks (applicationMain.c, because a locked keypad filters the events)
+		case TYT_FN_KEYPAD_LOCK: // locks; only the hold on the lock message unlocks (uiLockScreen.c)
 			if (keypadLocked == false)
 			{
 				keypadLocked = true;
@@ -1774,7 +1802,7 @@ static void updateQuickMenuScreen(bool isFirstRun)
 									rightSideConst = currentLanguage->manual;
 									break;
 								default:
-									snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "%ukm", ROAMING_DISTANCE_KM_ARRAY[uiDataGlobal.QuickMenu.tmpRoaming - ROAMING_5KM]);
+									snprintf(rightSideVar, SCREEN_LINE_BUFFER_SIZE, "%ukm", (unsigned int)ROAMING_DISTANCE_KM_ARRAY[uiDataGlobal.QuickMenu.tmpRoaming - ROAMING_5KM]);
 									break;
 							}
 						}
@@ -1791,7 +1819,7 @@ static void updateQuickMenuScreen(bool isFirstRun)
 
 			if (leftSide != NULL)
 			{
-				snprintf(buf, SCREEN_LINE_BUFFER_SIZE, "%s:%s", leftSide, (rightSideVar[0] ? rightSideVar : rightSideConst));
+				snprintfCut(buf, SCREEN_LINE_BUFFER_SIZE, "%s:%s", leftSide, (rightSideVar[0] ? rightSideVar : rightSideConst));
 			}
 			else
 			{
@@ -1807,7 +1835,7 @@ static void updateQuickMenuScreen(bool isFirstRun)
 					if (mNum == CH_SCREEN_QUICK_MENU_ROAMING)
 					{
 						char numBuf[8];
-						snprintf(numBuf, 8, "%u", ROAMING_DISTANCE_KM_ARRAY[uiDataGlobal.QuickMenu.tmpRoaming - ROAMING_5KM]);
+						snprintf(numBuf, 8, "%u", (unsigned int)ROAMING_DISTANCE_KM_ARRAY[uiDataGlobal.QuickMenu.tmpRoaming - ROAMING_5KM]);
 					}
 				}
 
@@ -2267,7 +2295,6 @@ static s6ScanContext_t s6ParkedContext;     // away: the context not in the glob
 static bool s6Away;                         // the receiver is on s6LoadedNumber, the screen shows s6ShownNumber
 static bool s6InTick;                       // the shown channel's data are in currentChannelData and the globals
 static int16_t s6LoadedNumber;              // channel loaded into the receiver (frequency, mode, tone or CC, slot, group)
-static int16_t s6ShownNumber;               // channel in channelScreenChannelData
 static bool s6Peeking;                      // the AT1846S alone is on s6PeekNumber for a carrier check
 static int16_t s6PeekNumber;
 static uint32_t s6TunedAt;
@@ -2283,6 +2310,7 @@ static int s6KeptNuisanceCount;
 static int s6KeptNuisanceNext;
 static int16_t s6CacheNumber;
 static s6ScanWatchIds_t s6WatchIds[2];
+static uint32_t s6P1CanTakeAt;              // S6 1.5.2: since then P1 can play the call and the channel the radio is on cannot; 0: not so
 
 static bool s6ScanActive(void)
 {
@@ -2322,6 +2350,24 @@ static int16_t s6ScanMemberAt(int i)
 
 	codeplugChannelGetDataWithOffsetAndLengthForIndex(ch, &flags, CODEPLUG_CHANNEL_FLAG4_OFFSET, 1);
 	return ((codeplugChannelGetFlag(&flags, CHANNEL_FLAG_ZONE_SKIP) != 0) ? 0 : ch);
+}
+
+static bool s6ScanIsInZone(int16_t ch)
+{
+	if (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone))
+	{
+		return codeplugAllChannelsIndexIsInUse(ch);
+	}
+
+	for (int i = 0; i < currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone; i++)
+	{
+		if (currentZone.channels[i] == ch)
+		{
+			return true;
+		}
+	}
+
+	return false;
 }
 
 static bool s6ScanIsDirect(CodeplugChannel_t *c)
@@ -2407,6 +2453,26 @@ static uint8_t s6ScanTimeSlot(CodeplugChannel_t *c)
 	return ((codeplugChannelGetFlag(c, CHANNEL_FLAG_TIMESLOT_TWO) != 0) ? 1 : 0);
 }
 
+// S6 1.5.2 (spec 7): the slot the receiver listens in: an accepted private call can move the selected channel, and only that one
+static uint8_t s6ScanListenSlot(int16_t ch, CodeplugChannel_t *c)
+{
+	int8_t moved = ((ch == s6Scan.selected) ? tsGetManualOverride(CHANNEL_CHANNEL) : 0);
+
+	return ((moved != 0) ? (uint8_t)(moved - 1) : s6ScanTimeSlot(c));
+}
+
+// S6 1.5.2: what channel ch can play
+static s6ScanPlays_t s6ScanPlaysOf(int16_t ch)
+{
+	bool spdr = s6ScanIsSpdr(ch);
+	CodeplugChannel_t *c = s6ScanChannel(ch);
+	bool ownId = (codeplugChannelGetFlag(c, CHANNEL_FLAG_OPTIONAL_DMRID) != 0);
+	uint8_t key = s6ChannelKeyId(ownId, c->encrypt);
+	s6ScanPlays_t plays = { .spdr = spdr, .named = s6ChannelNamesKey(ownId, c->encrypt), .key = ((dmr_aes_key_ptr(key) != 0) ? key : 0U) };
+
+	return plays;
+}
+
 // 1.3.18 watches the same slot only: the other slot is not received once the HR-C6000 has locked onto ours
 static bool s6ScanSameFrequency(int16_t home, int16_t ch)
 {
@@ -2416,7 +2482,7 @@ static bool s6ScanSameFrequency(int16_t home, int16_t ch)
 	CodeplugChannel_t *c = s6ScanChannel(ch);
 
 	return ((h.chMode == RADIO_MODE_DIGITAL) && (c->chMode == RADIO_MODE_DIGITAL) && (h.rxFreq == c->rxFreq) &&
-			(h.txFreq == c->txFreq) && (h.txColor == c->txColor) && (s6ScanTimeSlot(&h) == s6ScanTimeSlot(c)));
+			(h.txFreq == c->txFreq) && (h.txColor == c->txColor) && (s6ScanListenSlot(home, &h) == s6ScanListenSlot(ch, c)));
 }
 
 static const s6ScanWatchIds_t *s6ScanWatchIdsFor(int16_t ch)
@@ -2458,19 +2524,8 @@ static const s6ScanWatchIds_t *s6ScanWatchIdsFor(int16_t ch)
 }
 
 // A call for that channel's talkgroups is being received on this frequency now
-static bool s6ScanHeardOnFrequency(int16_t ch)
+static bool s6ScanCallForWatched(int16_t ch)
 {
-	// S6 1.5.1: a muted call is no call; it is asked with the key of the channel the radio is on, so only when both have the same
-	if (dmrAesRxKnownMuted())
-	{
-		uint8_t key = s6ScanChannel(s6Scan.home)->encrypt;
-
-		if (s6ScanChannel(ch)->encrypt == key)
-		{
-			return false;
-		}
-	}
-
 	if (s6Peeking || (trxGetMode() != RADIO_MODE_DIGITAL) || (slotState == DMR_STATE_IDLE))
 	{
 		return false;
@@ -2494,6 +2549,37 @@ static bool s6ScanHeardOnFrequency(int16_t ch)
 	}
 
 	return false;
+}
+
+// That call takes over, if the watched channel can play it. A call for a talkgroup of P1 only is not for the channel that the
+// radio is on, whatever that one makes of it
+static bool s6ScanHeardOnFrequency(int16_t ch)
+{
+	s6ScanPlays_t home = s6ScanPlaysOf(s6Scan.home);
+	s6ScanPlays_t p1 = s6ScanPlaysOf(ch);
+	uint8_t homeKey = s6ScanChannel(s6Scan.home)->encrypt;
+
+	if ((home.spdr == p1.spdr) && (homeKey == s6ScanChannel(ch)->encrypt))
+	{
+		// S6 1.5.1: a muted call is no call; what the receiver says of it is true for both channels
+		return ((dmrAesRxKnownMuted() == 0) && s6ScanCallForWatched(ch));
+	}
+
+	// S6 1.5.2: another key or type
+	s6ScanCallIs_t call = { .spdr = HRC6000CallIsSpdr(), .encrypted = (dmrAesRxEncryptedSeen() != 0), .clear = (dmrAesRxClearSeen() != 0),
+			.heard = HRC6000CallIsHeard(), .forOther = (s6ScanCallForWatched(s6Scan.home) == false), .otherKey = HRC6000CallHasOtherKey(), .key = dmrAesRxCallKeyId() };
+	uint32_t now = ticksGetMillis();
+
+	if ((s6ScanP1CanTake(&home, &p1, &call) == false) || (s6ScanCallForWatched(ch) == false))
+	{
+		s6P1CanTakeAt = 0;
+		return false;
+	}
+	if (s6P1CanTakeAt == 0)
+	{
+		s6P1CanTakeAt = (now | 1U);
+	}
+	return ((int32_t)(now - s6P1CanTakeAt) >= (int32_t)S6_SCAN_CANNOT_PLAY_MS);
 }
 
 static void s6ScanContextSave(s6ScanContext_t *c)
@@ -2594,6 +2680,8 @@ static void s6ScanLoad(int16_t ch)
 		s6Away = true;
 	}
 
+	s6LoadedNumber = ch; // S6 1.5.2: before the load, which asks for it (uiChannelModeLoadsSelected())
+	s6P1CanTakeAt = 0;
 	uiChannelModeLoadChannelData(true);
 
 	// The audio of the channel left must not count as a call on this one (FM reopens it at once when there is one)
@@ -2602,7 +2690,6 @@ static void s6ScanLoad(int16_t ch)
 		audioAmpDisable(AUDIO_AMP_CHANNEL_RF);
 	}
 
-	s6LoadedNumber = ch;
 	s6TunedAt = ticksGetMillis();
 	s6SettleMs = S6_SCAN_LOOK_SETTLE_MS;
 }
@@ -2716,6 +2803,7 @@ void uiChannelModeHeaderDraw(bool redrawOnly, bool forceBatteryDisplay)
 static void s6ScanApply(void)
 {
 	int16_t show = s6ScanOut.show;
+	bool nameEnds = false;
 
 	s6ScanReconcile();
 
@@ -2729,12 +2817,19 @@ static void s6ScanApply(void)
 		else
 		{
 			s6NameUntil = 0;
+			nameEnds = true;
 		}
 	}
 
 	if (show > 0)
 	{
 		s6ScanShow(show);
+	}
+
+	// S6 1.5.2 (spec 11.3): the channel of the call is back on the card, and so is its caller: the receiver does not tell it again
+	if (nameEnds && (s6ShownNumber == s6LoadedNumber) && (trxGetMode() == RADIO_MODE_DIGITAL) && (HRC6000CallIsSpdr() == false) && s6CallHeardNow())
+	{
+		uiDataGlobal.displayQSOState = QSO_DISPLAY_CALLER_DATA;
 	}
 
 	if (s6ScanOut.tone)
@@ -2773,6 +2868,7 @@ static bool s6ScanRun(void)
 	memset(s6WatchIds, 0, sizeof(s6WatchIds));
 	s6CacheNumber = 0;
 	s6ScanZoneConfigFromBlock((hasBlock ? block : NULL), (hasBlock ? (int)sizeof(block) : 0), currentZone.NOT_IN_CODEPLUGDATA_indexNumber, &s6Scan.config);
+	s6ScanP1InZone(&s6Scan.config, s6ScanIsInZone);
 	s6Scan.memberCount = (CODEPLUG_ZONE_IS_ALLCHANNELS(currentZone) ? currentZone.NOT_IN_CODEPLUGDATA_highestIndex : currentZone.NOT_IN_CODEPLUGDATA_numChannelsInZone);
 	s6Scan.memberAt = s6ScanMemberAt;
 	s6Scan.lookMs = s6ScanLookMs;
@@ -2936,6 +3032,8 @@ static void s6ScanKnob(bool up)
 	int16_t selected = (int16_t)codeplugGetLastUsedChannelNumberInCurrentZone();
 	bool callElsewhere = (s6ScanCallInProgress(&s6Scan) && (s6Scan.home != selected));
 
+	channelGroupLoad(selected); // S6 1.5.2: an accepted private call and its slot belong to the channel left
+
 	memset(s6WatchIds, 0, sizeof(s6WatchIds));
 	s6ScanSetSelected(&s6Scan, now, selected, &s6ScanOut);
 
@@ -2945,7 +3043,7 @@ static void s6ScanKnob(bool up)
 	}
 	else
 	{
-		s6NameUntil = 0;
+		s6NameUntil = ((s6NameUntil != 0) ? (now | 1U) : 0U); // S6 1.5.2: back on the channel of the call: its caller comes back too
 		s6ScanUserPause(&s6Scan, now, selected, S6_SCAN_USER_PAUSE_MS, &s6ScanOut);
 	}
 
@@ -3091,6 +3189,11 @@ static void scanning(void)
 	uint32_t now = ticksGetMillis();
 	bool settled = ((now - s6TunedAt) >= s6SettleMs);
 	s6ScanHeard_t heard = { false, false, false, false };
+
+	if (monitorModeData.isEnabled)
+	{
+		return; // S6 1.5.2: the scan stands still: no other channel is loaded
+	}
 
 	s6ScanApply(); // whatever a key asked for since the last tick
 
@@ -3257,6 +3360,13 @@ bool uiChannelModeScanIsAway(void)
 const CodeplugChannel_t *uiChannelModeShownData(void)
 {
 	return (s6ScanActive() ? &channelScreenChannelData : currentChannelData);
+}
+
+// S6 1.5.2 (spec 7): the channel in currentChannelData is the selected one: the Time Slot of an accepted private call is its
+// own, not one of the other channels that the scan loads or shows
+bool uiChannelModeLoadsSelected(void)
+{
+	return ((s6ScanActive() == false) || (((currentChannelData == &s6TunedData) ? s6LoadedNumber : s6ShownNumber) == s6Scan.selected));
 }
 
 // S6 1.5.1: a short look at the priority channel

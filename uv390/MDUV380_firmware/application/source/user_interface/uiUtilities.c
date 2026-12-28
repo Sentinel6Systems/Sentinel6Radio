@@ -26,6 +26,7 @@
  *
  */
 
+#include <stdarg.h>
 #include "functions/s6_talk_permit.h"
 #include "functions/s6_channel_group.h" // S6 1.5.2
 #include <math.h>
@@ -156,7 +157,7 @@ int8_t tsGetManualOverrideFromCurrentChannel(void)
 	Channel_t chan = (((currentChannelData->NOT_IN_CODEPLUG_flag & 0x01) == 0x01) ?
 			(((currentChannelData->NOT_IN_CODEPLUG_flag & 0x02) == 0x02) ? CHANNEL_VFO_B : CHANNEL_VFO_A) : CHANNEL_CHANNEL);
 
-	return tsGetManualOverride(chan);
+	return (((chan == CHANNEL_CHANNEL) && (uiChannelModeLoadsSelected() == false)) ? 0 : tsGetManualOverride(chan)); // S6 1.5.2
 }
 
 // Check if TS is overrode
@@ -192,7 +193,7 @@ bool tsIsContactHasBeenOverriddenFromCurrentChannel(void)
 	Channel_t chan = (((currentChannelData->NOT_IN_CODEPLUG_flag & 0x01) == 0x01) ?
 			(((currentChannelData->NOT_IN_CODEPLUG_flag & 0x02) == 0x02) ? CHANNEL_VFO_B : CHANNEL_VFO_A) : CHANNEL_CHANNEL);
 
-	return tsIsContactHasBeenOverridden(chan);
+	return (((chan != CHANNEL_CHANNEL) || uiChannelModeLoadsSelected()) && tsIsContactHasBeenOverridden(chan)); // S6 1.5.2
 }
 
 // Get manual TS override of the selected contact (which has a TS override set)
@@ -467,8 +468,8 @@ void buildLocationAndMaidenheadStrings(char *locationBufferOrNull, char *maidenh
 		if (locationBufferOrNull)
 		{
 			snprintf(locationBufferOrNull, LOCATION_TEXT_BUFFER_SIZE, "%02u.%04u%c %03u.%04u%c",
-					intPartLat, decPartLat/10, currentLanguageGetSymbol(southernHemisphere ? SYMBOLS_SOUTH : SYMBOLS_NORTH),
-					intPartLon, decPartLon/10, currentLanguageGetSymbol(westernHemisphere ? SYMBOLS_WEST : SYMBOLS_EAST));
+					(unsigned int)intPartLat, (unsigned int)(decPartLat/10), currentLanguageGetSymbol(southernHemisphere ? SYMBOLS_SOUTH : SYMBOLS_NORTH),
+					(unsigned int)intPartLon, (unsigned int)(decPartLon/10), currentLanguageGetSymbol(westernHemisphere ? SYMBOLS_WEST : SYMBOLS_EAST));
 		}
 	}
 	else
@@ -713,6 +714,18 @@ static uint8_t decodeTA(uint8_t *dest, uint8_t destLen, uint8_t *talkerAlias)
 	return (strlen((char *)dest));
 }
 
+int snprintfCut(char *buf, size_t size, const char *format, ...)
+{
+	va_list args;
+	int len;
+
+	va_start(args, format);
+	len = vsnprintf(buf, size, format, args);
+	va_end(args);
+
+	return len;
+}
+
 void lastHeardClearLastID(void)
 {
 	memset(bufferTA, 0, 32);// Clear any TA data in TA buffer (used for decode)
@@ -739,13 +752,13 @@ static void updateLHItem(LinkItem_t *item)
 			case CONTACT_DISPLAY_PRIO_TA_CC_DB:
 				if (contactIDLookup(item->id, CONTACT_CALLTYPE_PC, buffer))
 				{
-					snprintf(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
+					snprintfCut(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
 					item->contactIsName = true;
 				}
 				else
 				{
 					dmrIDLookup(item->id, &currentRec);
-					snprintf(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
+					snprintfCut(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
 				}
 				break;
 
@@ -753,18 +766,18 @@ static void updateLHItem(LinkItem_t *item)
 			case CONTACT_DISPLAY_PRIO_TA_DB_CC:
 				if (dmrIDLookup(item->id, &currentRec))
 				{
-					snprintf(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
+					snprintfCut(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
 				}
 				else
 				{
 					if (contactIDLookup(item->id, CONTACT_CALLTYPE_PC, buffer))
 					{
-						snprintf(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
+						snprintfCut(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
 					item->contactIsName = true;
 					}
 					else
 					{
-						snprintf(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
+						snprintfCut(item->contact, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
 					}
 				}
 				break;
@@ -774,12 +787,12 @@ static void updateLHItem(LinkItem_t *item)
 		{
 			if (contactIDLookup(item->talkGroupOrPcId & 0x00FFFFFF, CONTACT_CALLTYPE_PC, buffer))
 			{
-				snprintf(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
+				snprintfCut(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
 			}
 			else
 			{
 				dmrIDLookup(item->talkGroupOrPcId & 0x00FFFFFF, &currentRec);
-				snprintf(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
+				snprintfCut(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s", currentRec.text);
 			}
 		}
 	}
@@ -788,7 +801,7 @@ static void updateLHItem(LinkItem_t *item)
 		// TalkGroup
 		if (contactIDLookup(item->talkGroupOrPcId, CONTACT_CALLTYPE_TG, buffer))
 		{
-			snprintf(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
+			snprintfCut(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s", buffer);
 		}
 		else
 		{
@@ -798,7 +811,7 @@ static void updateLHItem(LinkItem_t *item)
 			}
 			else
 			{
-				snprintf(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s %u", currentLanguage->tg, (item->talkGroupOrPcId & 0x00FFFFFF));
+				snprintfCut(item->talkgroup, SCREEN_LINE_BUFFER_SIZE, "%s %u", currentLanguage->tg, (unsigned int)(item->talkGroupOrPcId & 0x00FFFFFF));
 			}
 		}
 
@@ -1095,7 +1108,7 @@ bool lastHeardListUpdate(uint8_t *dmrDataBuffer, bool forceOnHotspot)
 							// If we received the location but no TA text, then insert ID:xxxxx so that the rest of the QSO display system works and displays the maindenhead
 							if (LinkHead->talkerAlias[0] == 0x00)
 							{
-								snprintf(LinkHead->talkerAlias, 16, "ID:%u", LinkHead->id);
+								snprintf(LinkHead->talkerAlias, 16, "ID:%u", (unsigned int)LinkHead->id);
 							}
 
 							uiDataGlobal.displayQSOState = QSO_DISPLAY_CALLER_DATA_UPDATE;
@@ -1375,7 +1388,7 @@ bool dmrIDLookup(uint32_t targetId, dmrIdDataStruct_t *foundRecord)
 	}
 
 	spiReadFailure:
-	snprintf(foundRecord->text, MAX_DMR_ID_CONTACT_TEXT_LENGTH, "ID:%d", targetId);
+	snprintf(foundRecord->text, MAX_DMR_ID_CONTACT_TEXT_LENGTH, "ID:%d", (int)targetId);
 	return false;
 }
 
@@ -1472,7 +1485,7 @@ bool uiUtilitySpdrCallerName(uint32_t id, char name[MAX_DMR_ID_CONTACT_TEXT_LENG
 // of this transmission (hrc6000TxEncState: the key only once DMR AES or SPDR is engaged), FM always clear. Receiving:
 // traffic on the channel shown (the green LED's rule), confirmed encrypted only while DMR AES decrypts the call or an
 // SPDR call plays. Nothing for the channel shown while the receiver is on another one (the zone scan).
-uint8_t uiUtilityKeyIconNow(void)
+uint8_t uiUtilityKeyIconNow(bool *receiving)
 {
 	bool digital = (trxGetMode() == RADIO_MODE_DIGITAL);
 	uint8_t txState = 0;
@@ -1498,6 +1511,7 @@ uint8_t uiUtilityKeyIconNow(void)
 		rxTraffic = (ledsGreenShouldBeOn() || spdrPlaying);
 	}
 
+	*receiving = rxTraffic; // the antenna: from the same reading
 	return (uint8_t)s6KeyIcon(txState, rxTraffic, rxConfirmed);
 }
 
@@ -1507,16 +1521,14 @@ void uiUtilityKeyIconCheck(void)
 {
 #if defined(HAS_TELEMETRY)
 	uint8_t now;
+	bool receiving;
 
 	if ((uiUtilityHomeScreenIsActive() == false) || uiNotificationIsVisible())
 	{
 		return;
 	}
-	now = uiUtilityKeyIconNow();
-	if (now != uiHomeScreenDrawnKeyIcon())
-	{
-		uiHomeScreenRedrawKeyIcon(now);
-	}
+	now = uiUtilityKeyIconNow(&receiving);
+	uiHomeScreenRedrawKeyIcon(now, trxTransmissionEnabled, receiving);
 #endif
 }
 
@@ -1866,7 +1878,7 @@ static void homeScreenBuildData(uiHomeScreenData_t *data, homeScreenTexts_t *tex
 	// S6 1.3.36 (no down arrow on the receiving radio): an SPDR call never reaches the DMR caller data
 	data->spdrReceiving = (data->isSpdr && (data->receiverElsewhere == false) && s6SpdrRxPlaying());
 #endif
-	data->keyIcon = uiUtilityKeyIconNow(); // S6 1.3.42
+	data->keyIcon = uiUtilityKeyIconNow(&data->receiving); // S6 1.3.42
 	data->keyMissing = (data->isDigital && (dmrAesTxKeyMissing() != 0)); // S6 1.5.1: of the channel shown
 	data->rxFrequency = rxFreq;
 	data->txFrequency = txFreq;
@@ -2547,7 +2559,7 @@ void uiUtilityBuildTgOrPCDisplayName(char *nameBuf, int bufferLen)
 			}
 			else
 			{
-				snprintf(nameBuf, bufferLen, "%s %u", currentLanguage->tg, (trxTalkGroupOrPcId & 0x00FFFFFF));
+				snprintf(nameBuf, bufferLen, "%s %u", currentLanguage->tg, (unsigned int)(trxTalkGroupOrPcId & 0x00FFFFFF));
 			}
 		}
 		else
@@ -2581,7 +2593,7 @@ void uiUtilityBuildTgOrPCDisplayName(char *nameBuf, int bufferLen)
 					}
 					else
 					{
-						snprintf(nameBuf, bufferLen, "ID:%u", id);
+						snprintf(nameBuf, bufferLen, "ID:%u", (unsigned int)id);
 					}
 				}
 			}
@@ -2668,7 +2680,15 @@ void tytButtonsLoad(void)
 		uint8_t limit = (isKnob ? TYT_KNOB_NUM : ((i == TYT_BTN_UPDOWN_SHORT) ? TYT_UPDOWN_SHORT_NUM :
 				((i == TYT_BTN_UPDOWN_LONG) ? TYT_UPDOWN_LONG_NUM : TYT_FN_NUM)));
 
-		if (isKnob && (raw[i] == TYT_KNOB_STORED_TALKGROUP))
+		if (i == S6_LOCK_KEY_BUTTON)
+		{
+			tytButtonsTable[i] = TYT_FN_KEYPAD_LOCK; // S6 1.5.2 (spec 4.4): the lock key, always
+		}
+		else if ((isKnob == false) && (isUpDown == false) && (raw[i] == TYT_FN_KEYPAD_LOCK))
+		{
+			tytButtonsTable[i] = TYT_FN_UNASSIGNED; // and no other key or button is one
+		}
+		else if (isKnob && (raw[i] == TYT_KNOB_STORED_TALKGROUP))
 		{
 			tytButtonsTable[i] = TYT_KNOB_UNASSIGNED;
 		}
@@ -2715,26 +2735,6 @@ uint8_t tytButtonsGet(int slot)
 	}
 
 	return (((slot >= 0) && (slot < TYT_BTN_NUM)) ? tytButtonsTable[slot] : 0);
-}
-
-// The keypad is locked: true when this key or button event is the press that has the Keypad Lock function (it unlocks).
-bool tytButtonsUnlockRequested(uint8_t key, uint16_t keyEvent, uint32_t buttons)
-{
-	// The * or # key with the Keypad Lock function unlocks with its own 4 second hold, in the lock screen (uiLockScreen.c).
-	(void)keyEvent;
-
-	if (key == 0)
-	{
-		if (((buttons & BUTTON_SK1_SHORT_UP) && (tytButtonsGet(TYT_BTN_SB1_SHORT) == TYT_FN_KEYPAD_LOCK)) ||
-				((buttons & BUTTON_SK1_LONG_DOWN) && (tytButtonsGet(TYT_BTN_SB1_LONG) == TYT_FN_KEYPAD_LOCK)) ||
-				((buttons & BUTTON_SK2_SHORT_UP) && (tytButtonsGet(TYT_BTN_SB2_SHORT) == TYT_FN_KEYPAD_LOCK)) ||
-				((buttons & BUTTON_SK2_LONG_DOWN) && (tytButtonsGet(TYT_BTN_SB2_LONG) == TYT_FN_KEYPAD_LOCK)))
-		{
-			return true;
-		}
-	}
-
-	return false;
 }
 
 // TYT project: Monitor is the Long Press function of a side button (the standard: Side Button 2). It starts when
@@ -2809,6 +2809,34 @@ void monitorModeEnd(void)
 	}
 }
 
+static void monitorModeReleased(void)
+{
+	monitorModeEnd();
+
+	headerRowIsDirty = true;
+
+	uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
+	(void)addTimerCallback(uiUtilityRenderQSODataAndUpdateScreen, 2000, menuSystemGetCurrentMenuNumber(), true);
+}
+
+// S6 1.5.2 (spec 4.3): every pass of the main loop: Monitor ends also when its button is let go while a box, the lock message
+// or a menu is on the screen, where the main screen does not get the release
+#define MONITOR_RELEASE_MS 100U
+void monitorModeCheck(void)
+{
+	static uint32_t heldAt = 0;
+	uint32_t now = ticksGetMillis();
+
+	if ((monitorModeData.isEnabled == false) || ((buttonsRead() & tytMonitorButton) != 0))
+	{
+		heldAt = now;
+	}
+	else if ((now - heldAt) >= MONITOR_RELEASE_MS)
+	{
+		monitorModeReleased();
+	}
+}
+
 bool handleMonitorMode(uiEvent_t *ev)
 {
 	// Time by which a DMR signal should have been decoded, including locking on to a DMR signal on a different CC
@@ -2822,12 +2850,7 @@ bool handleMonitorMode(uiEvent_t *ev)
 		if (tytMonitorButtonIsHeld(ev) == false) // TYT project: the button that has the Monitor function
 #endif
 		{
-			monitorModeEnd();
-
-			headerRowIsDirty = true;
-
-			uiDataGlobal.displayQSOState = QSO_DISPLAY_DEFAULT_SCREEN;
-			(void)addTimerCallback(uiUtilityRenderQSODataAndUpdateScreen, 2000, menuSystemGetCurrentMenuNumber(), true);
+			monitorModeReleased();
 
 			return true;
 		}
@@ -2841,7 +2864,8 @@ bool handleMonitorMode(uiEvent_t *ev)
 #endif
 				&& (trxGetMode() != RADIO_MODE_NONE)
 				&& ((uiDataGlobal.Scan.toneActive == false) &&
-						((uiDataGlobal.Scan.active == false) || (uiDataGlobal.Scan.state == SCAN_STATE_PAUSED)))
+						((uiDataGlobal.Scan.active == false) || ((uiDataGlobal.Scan.state == SCAN_STATE_PAUSED) &&
+								(uiChannelModeScanShowsOther() == false)))) // S6 1.5.2: the channel shown is the one it would change
 		)
 		{
 			monitorModeData.savedRadioMode = trxGetMode();

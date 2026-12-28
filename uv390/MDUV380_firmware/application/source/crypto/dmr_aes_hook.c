@@ -93,11 +93,54 @@ static uint32_t      s_rxStaleMi DMR_AES_CCM;    /* MI of the PI that belongs to
                                                   * TX included): the chip's LC page still holds it and re-surfaces it
                                                   * on the first bursts of the next call, which must not seed on it */
 static int           s_rxStaleValid DMR_AES_CCM;
+static uint8_t       s_rxOtherKeyNo;           /* S6 1.5.2: and which one */
 static int           s_rxOtherKey DMR_AES_CCM;    /* S6 1.3.44: this stream's PI header names a key this channel does not
                                                    * play (one key per channel): muted, never decoded */
 static int           s_rxResyncValid DMR_AES_CCM; /* S6 1.3.44 (M20): a PI-seeded call saw a crc-valid late entry that */
 static uint32_t      s_rxResyncNext DMR_AES_CCM;  /* differs from its MI; the next superframe's late entry must equal
                                                    * this (the LFSR step of that one) for the call to move to it */
+/* S6 1.5.2 (rule A1b): a channel with a key plays only calls with that key, also when a call follows another on a repeater and its
+ * Voice LC Header is lost. Two signs of another call: an LC says "clear" in a stream whose LC has said "encrypted", or a PI header
+ * names another key. From there the voice is silent, and at the second superframe boundary the stream ends. A sign can be wrong
+ * (one bad LC, the chip's old page, a transmitter that does not repeat the privacy bit): a late entry that agrees with the stream
+ * proves that the call goes on. After that the same sign (a clear LC, or that same PI header) waits for a superframe boundary
+ * without an agreeing late entry; every other sign counts at once. */
+#define RX_SUSPECT_CLEAR 1U
+#define RX_SUSPECT_KEY   2U
+#define RX_SUSPECT_WRAPS 2U
+#define RX_PROVEN_WRAPS  3U
+static uint8_t s_rxStreamEnc;    /* this stream's LC has said "encrypted" */
+static uint8_t s_rxSuspect;      /* RX_SUSPECT_*, 0 = none */
+static uint8_t s_rxSuspectWraps; /* superframe boundaries since then */
+static uint8_t s_rxProven;       /* RX_SUSPECT_*: the sign that was wrong in this call */
+static uint8_t s_rxProvenWraps;  /* boundaries for which it waits */
+static uint8_t s_rxWaiting;      /* it came again since the last boundary */
+static uint32_t s_rxSuspectMi;   /* RX_SUSPECT_KEY: the PI header's MI */
+static uint8_t s_rxSuspectKey;   /* RX_SUSPECT_KEY: the key that the PI header names */
+
+/* privacy: what the LC of the stream that starts says, 0 also when there is none yet */
+static void rxSuspectReset(uint8_t privacy)
+{
+    s_rxStreamEnc = privacy;
+    s_rxSuspect = s_rxSuspectWraps = s_rxProven = s_rxProvenWraps = s_rxWaiting = 0;
+}
+
+static void rxSuspectSign(uint8_t sign, uint8_t key, uint32_t mi)
+{
+    if ((s_rxProven == sign) && ((sign == RX_SUSPECT_CLEAR) || (mi == s_rxSuspectMi)))
+    {
+        s_rxWaiting = 1;
+        return;
+    }
+    if ((s_rxSuspect == RX_SUSPECT_KEY) || (s_rxSuspect == sign)) { return; }
+    s_rxSuspect = sign;
+    s_rxSuspectWraps = 0;
+    if (sign == RX_SUSPECT_KEY)
+    {
+        s_rxSuspectKey = key;
+        s_rxSuspectMi = mi;
+    }
+}
 static int           s_rxLcSeen DMR_AES_CCM;      /* a CRC-valid voice LC (group/private call) was handed to us since
                                                   * the last call boundary: the chip's embedded-LC page of THIS stream */
 static volatile uint8_t s_rxVoice; /* S6 1.5.1: a voice burst of the call being received has come */
@@ -291,6 +334,7 @@ void dmrAesInit(void)
     s_rxLastPiMi = s_rxStaleMi = 0;
     s_rxLastPiValid = s_rxStaleValid = 0;
     s_rxLcSeen = s_rxLcPrivacy = 0;
+    rxSuspectReset(0);
     s_txPiMi = 0;
     dmr_aes_txpos_reset(&s_txPos);
     s_txSkipReq = 0;
@@ -539,19 +583,25 @@ void dmrAesRxPI(const uint8_t *pi, int len)
 #else
         int refuse = (dmrAesRxAllowed() == 0); /* host-test negative control: 1.3.43, any loaded key the PI names */
 #endif
-        if (!s_rxActive && !stale && refuse)
+        if (s_rxActive)
+        {
+            if (p.key_id != s_rxKeyId) { rxSuspectSign(RX_SUSPECT_KEY, p.key_id, p.mi); }
+        }
+        else if (!stale && refuse)
         {
             /* TYT project: a channel set to clear does not decrypt. The call is known to be encrypted:
              * it is played as silence and shown as "encrypted, not decoded". */
             s_rxLcSeen = 1;
             s_rxLcPrivacy = 1;
             s_rxOtherKey = 1;
+            s_rxOtherKeyNo = p.key_id;
         }
-        else if (!s_rxActive && !stale)
+        else if (!stale)
         {
             s_rxActive = (dmr_aes_rx_init(&s_rx, &p) == 0);  /* load key for keyId + seed MI */
             if (s_rxActive)
             {
+                rxSuspectReset((uint8_t)(s_rxLcSeen && s_rxLcPrivacy));
                 s_rxInitMi = p.mi;
                 s_rxKeyId = p.key_id;  /* remember for late-entry bootstrap of a later rapid call */
                 s_rxPiSeeded = 1;      /* chip PI-LC seed: a normal call -> pure self-advance, stable */
@@ -589,6 +639,18 @@ void dmrAesRxPI(const uint8_t *pi, int len)
          * can hand us the PREVIOUS call's LC on the first bursts of a new one; a wrong early read
          * is replaced by the fresh LC a superframe later, and the bootstrap self-corrects with it. */
         int privacy = ((pi[2] & 0x40) != 0);
+        if (privacy)
+        {
+            s_rxStreamEnc = 1;
+            if (s_rxSuspect == RX_SUSPECT_CLEAR) { s_rxSuspect = 0; }
+            if (s_rxProven == RX_SUSPECT_CLEAR) { s_rxWaiting = 0; }
+        }
+#if !defined(S6_AES_HOOK_NEG_CLEARAFTER)
+        else if (s_rxActive && s_rxStreamEnc)
+        {
+            rxSuspectSign(RX_SUSPECT_CLEAR, 0, 0);
+        }
+#endif
         s_rxLcSeen = 1;
         s_rxLcPrivacy = privacy;
         if (s_rxActive && !s_rxPiSeeded && !privacy)
@@ -596,6 +658,7 @@ void dmrAesRxPI(const uint8_t *pi, int len)
             /* Bootstrapped from the voice bits, but the stream's own LC says clear: a chance
              * late-entry match on clear voice (issue #2), or the stale LC case above resolving. */
             s_rxActive = 0;
+            rxSuspectReset(0);
             s_rxBurstEnc = 0;
 #ifdef DMR_AES_DIAG_RX
             rxd_log(10, 0, 0, s_rxLastSeq, s_rx.mi, s_rxInitMi);   /* LCCLEAR: dropped a bootstrap */
@@ -762,7 +825,7 @@ void dmrAesRxBurst(int seq)
                 if (!act) { p.key_id = s_rxKeyId; act = (dmr_aes_rx_init(&s_rx, &p) == 0); }
                 if (!act) { int fk = dmr_aes_first_keyid(); if (fk >= 0) { p.key_id = (uint8_t)fk; act = (dmr_aes_rx_init(&s_rx, &p) == 0); } }
 #endif
-                if (act) { s_rxActive = 1; s_rxInitMi = leMi; s_rxKeyId = s_rx.key_id; s_rxPiSeeded = 0; }
+                if (act) { rxSuspectReset((uint8_t)(s_rxLcSeen && s_rxLcPrivacy)); s_rxActive = 1; s_rxInitMi = leMi; s_rxKeyId = s_rx.key_id; s_rxPiSeeded = 0; }
             }
             if (!act) { s_rx.mi = mi; }   /* rx_init already set s_rx.mi = leMi when act; else keep predicting */
             dmr_lfsr128d(s_rx.mi, s_rx.iv, &s_rxNextMi);  /* IV for the entering superframe (used once active) */
@@ -799,6 +862,46 @@ void dmrAesRxBurst(int seq)
                 s_rxResyncValid = 0;
             }
             if (adopt) { s_rxInitMi = leMi; }
+            if (s_rxSuspect != 0)
+            {
+                s_rxSuspectWraps++;
+                /* After a PI header the first boundary can still judge the old call's last superframe */
+                if (leok && (!diverge || (adopt && (s_rxSuspect == RX_SUSPECT_CLEAR))) &&
+                    ((s_rxSuspect == RX_SUSPECT_CLEAR) || (s_rxSuspectWraps >= RX_SUSPECT_WRAPS)))
+                {
+                    s_rxProven = s_rxSuspect; /* the voice bits are this stream's, whatever the sign says */
+                    s_rxProvenWraps = RX_PROVEN_WRAPS;
+                    s_rxSuspect = s_rxWaiting = 0;
+                }
+                else if (s_rxSuspectWraps >= RX_SUSPECT_WRAPS)
+                {
+                    if (s_rxSuspect == RX_SUSPECT_KEY)
+                    {
+                        s_rxLcSeen = s_rxLcPrivacy = s_rxOtherKey = 1;
+                        s_rxOtherKeyNo = s_rxSuspectKey;
+                    }
+                    s_rxActive = 0;
+                    rxSuspectReset(0);
+                }
+            }
+            else if (s_rxProven != 0)
+            {
+                if (leok && !diverge)
+                {
+                    s_rxProvenWraps = RX_PROVEN_WRAPS;
+                }
+                else if (s_rxWaiting)
+                {
+                    s_rxSuspect = s_rxProven;
+                    s_rxSuspectWraps = 1;
+                    s_rxProven = 0;
+                }
+                else if (--s_rxProvenWraps == 0)
+                {
+                    s_rxProven = 0;
+                }
+                s_rxWaiting = 0;
+            }
             s_rx.mi = adopt ? leMi : s_rxNextMi;
             dmr_lfsr128d(s_rx.mi, s_rx.iv, &s_rxNextMi);
             s_rxPredReal = 1;
@@ -873,6 +976,11 @@ void dmrAesRxCodecFrame(uint16_t *b49, int idxInBurst)
      * inserted SILENCE_AUDIO frames get left alone?). Same tests, same order, as inside it. */
     s_rxdFrames[dmr_ambe_is_silence(b49) ? 0 : (dmr_ambe_is_ccr(b49) ? 1 : 2)]++;
 #endif
+    if (s_rxSuspect != 0)
+    {
+        dmr_ambe_set_silence(b49);
+        return;
+    }
     dmr_aes_voice_frame(&s_rx, b49, s_rxBurstBase + (size_t)idxInBurst * 56);
 }
 /* Call boundary (CRC-valid Terminator, or the next call's Voice LC Header). Also drop the
@@ -888,6 +996,7 @@ void dmrAesRxEnd(void)
     memset(s_rxFrag, 0, sizeof s_rxFrag);
     s_rxResyncValid = 0;
     s_rxOtherKey = 0;
+    rxSuspectReset(0);
     s_rxLcSeen = 0;      /* the next stream's LC decides for the next stream */
     s_rxLcPrivacy = 0;
     /* The PI the chip handed us during this stream is now stale (see dmrAesRxPI). Only the
@@ -1040,7 +1149,7 @@ int  dmrAesRxHeard(void)
     uint64_t pattern;
     uint16_t w;
     if (s_rxVoice == 0) { return 0; } /* no voice yet, or the call has ended */
-    if (s_rxActive) { return 1; }
+    if (s_rxActive) { return (s_rxSuspect == 0); } /* S6 1.5.2: silent while another call may have taken the stream's place */
     if (s_rxLcSeen && s_rxLcPrivacy) { return ((privRxType(&pattern) != 0) && !s_rxOtherKey); }
     return ((dmrRxChannelKeyed() == 0) || tytRxKey(&w));
 }
@@ -1050,6 +1159,8 @@ int  dmrAesRxKnownMuted(void)
     uint16_t w;
     return ((s_rxActive == 0) && (s_rxOtherKey || (s_rxLcSeen && (s_rxLcPrivacy == 0) && (dmrRxChannelKeyed() != 0) && !tytRxKey(&w))));
 }
+int  dmrAesRxEncryptedSeen(void) { return (s_rxActive || s_rxOtherKey || (s_rxLcSeen && (s_rxLcPrivacy != 0))); } /* S6 1.5.2: the received call is known to be encrypted */
+uint8_t dmrAesRxCallKeyId(void) { return (s_rxOtherKey ? s_rxOtherKeyNo : ((s_rxActive && s_rxPiSeeded) ? s_rxKeyId : 0)); } /* S6 1.5.2: the key that the call's PI header names, 0: not known */
 int  dmrAesRxClearSeen(void) { return (s_rxLcSeen && (s_rxLcPrivacy == 0)); } /* TYT project: the LC of the received call says it is in clear */
 void dmrAesTxEnd(void)
 {

@@ -233,11 +233,12 @@ static void rxBeepsCarrierEndCallback(void)
 }
 
 // S6 1.5.1: the lock screen never covers the TX screen, which handles PTT being let go
+// S6 1.5.2: nor the CPS screen: keys do nothing during a session (rule D3)
 static void lockScreenShow(void)
 {
 	int menu = menuSystemGetCurrentMenuNumber();
 
-	if ((menu != UI_LOCK_SCREEN) && (menu != UI_TX_SCREEN))
+	if ((menu != UI_LOCK_SCREEN) && (menu != UI_TX_SCREEN) && (menu != UI_CPS))
 	{
 		menuSystemPushNewMenu(UI_LOCK_SCREEN);
 	}
@@ -870,23 +871,6 @@ void applicationMainTask(void)
 			pttPressDone(true); // S6 1.3.21
 		}
 
-		// S6 1.3.26: the antenna's down arrow follows the FM squelch: the top bar is drawn again when it opens or closes
-		// (it was only drawn again at the next whole redraw, a transmission)
-		{
-			static bool fmWasReceiving = false;
-			bool fmReceiving = ((trxTransmissionEnabled == false) && (trxGetMode() == RADIO_MODE_ANALOG) &&
-					(currentRadioDevice->analogSignalReceived != 0));
-
-			if (fmReceiving != fmWasReceiving)
-			{
-				fmWasReceiving = fmReceiving;
-				if (uiUtilityHomeScreenIsActive())
-				{
-					headerRowIsDirty = true;
-				}
-			}
-		}
-
 		if (headerRowIsDirty)
 		{
 			int currentMenu = menuSystemGetCurrentMenuNumber();
@@ -953,19 +937,6 @@ void applicationMainTask(void)
 			}
 			else if (keypadLocked && ((buttons & BUTTON_PTT) == 0))
 			{
-				// TYT project: the press that has the Keypad Lock function unlocks
-				if ((syntheticEvent == false) &&
-						(((key_event == EVENT_KEY_CHANGE) && tytButtonsUnlockRequested(keys.key, keys.event, buttons)) ||
-						((button_event == EVENT_BUTTON_CHANGE) && tytButtonsUnlockRequested(0, 0, buttons))))
-				{
-					uiLockScreenUnlock();
-					key_event = EVENT_KEY_NONE;
-					button_event = EVENT_BUTTON_NONE;
-					keys.key = 0;
-					keys.event = 0;
-					buttons &= ~(BUTTON_SK1_SHORT_UP | BUTTON_SK1_LONG_DOWN | BUTTON_SK2_SHORT_UP | BUTTON_SK2_LONG_DOWN);
-				}
-
 				// S6 1.3.46: the channel knob locks with the keypad unless the CPS option leaves it
 				// free; then a plain turn (no side button held: its knob function stays locked) passes through
 				if ((key_event == EVENT_KEY_CHANGE) && (syntheticEvent == false) && settingsIsOptionBitSet(BIT_KNOB_FREE_WHEN_LOCKED) &&
@@ -1527,6 +1498,7 @@ void applicationMainTask(void)
 				keyBeepSilentRelease = false; // S6 1.5.2: a new press has its own tone
 			}
 			menuSystemCallCurrentMenuTick(&ev);
+			monitorModeCheck();
 			menuMainScanPoll(); // S6 1.5.2: the menu's Scan line acts, whichever key left the menu (before the key's beep)
 			SCANPROF_END(SCANPROF_MENUTICK, tMenuTick);
 		}

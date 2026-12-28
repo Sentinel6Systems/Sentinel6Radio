@@ -981,7 +981,7 @@ bool codeplugContactGetDataForIndex(int index, CodeplugContact_t *contact)
 	contact->callType = CONTACT_CALLTYPE_TG;
 	contact->reserve1 = 0xff;
 	contact->NOT_IN_CODEPLUGDATA_indexNumber = -1;
-	snprintf(buf, SCREEN_LINE_BUFFER_SIZE, "%s 9", currentLanguage->tg);
+	snprintf(buf, SCREEN_LINE_BUFFER_SIZE, "%.14s 9", currentLanguage->tg);
 	codeplugUtilConvertStringToBuf(buf, contact->name, 16);
 	return false;
 }

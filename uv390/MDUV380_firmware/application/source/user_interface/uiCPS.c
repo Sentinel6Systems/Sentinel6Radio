@@ -28,6 +28,7 @@
 #include "user_interface/uiGlobals.h"
 #include "functions/trx.h"
 #include "user_interface/menuSystem.h"
+#include "user_interface/uiUtilities.h"
 #include "functions/rxPowerSaving.h"
 #if defined(PLATFORM_MD9600) || defined(PLATFORM_MD380) || defined(PLATFORM_MDUV380) || defined(PLATFORM_RT84_DM1701) || defined(PLATFORM_MD2017)
 #include "hardware/radioHardwareInterface.h"
@@ -49,6 +50,45 @@ static ticksTimer_t nextUpdateTimer;
 static bool ledState = false;
 static int radioMode;
 static bool radioBandWidth;
+static bool cpsSession = false; // S6 1.5.2 (rule D3): from the start of a session until its end; radioMode and radioBandWidth are the radio's
+
+// S6 1.5.2: the CPS screen's place in the menu stack, -1: not there
+static int cpsPlace(void)
+{
+	int i = menuDataGlobal.controlData.stackPosition;
+
+	while ((i >= 0) && (menuDataGlobal.controlData.stack[i] != UI_CPS))
+	{
+		i--;
+	}
+
+	return i;
+}
+
+// What covers the CPS screen goes (its own exit runs, no other screen starts)
+static void cpsToTheTop(void)
+{
+	int place = cpsPlace();
+
+	while ((place >= 0) && (menuDataGlobal.controlData.stackPosition > place))
+	{
+		menuSystemCallExitCallback();
+		menuDataGlobal.controlData.stack[menuDataGlobal.controlData.stackPosition] = MENU_EMPTY;
+		menuDataGlobal.controlData.stackPosition--;
+	}
+}
+
+// A session starts. In one that never ended (cable pulled, program stopped) the same screen goes on: a second one would keep
+// "radio off" as the radio's own mode
+void uiCPSStart(void)
+{
+	menuLockScreenPop(); // a lock message that is on the screen now does not come back after the session
+	cpsToTheTop();
+	if (cpsPlace() < 0)
+	{
+		menuSystemPushNewMenu(UI_CPS);
+	}
+}
 
 
 menuStatus_t uiCPS(uiEvent_t *ev, bool isFirstRun)
@@ -57,8 +97,13 @@ menuStatus_t uiCPS(uiEvent_t *ev, bool isFirstRun)
 	{
 		menuDataGlobal.numItems = 0;
 		rxPowerSavingSetState(ECOPHASE_POWERSAVE_INACTIVE);
-		radioMode = trxGetMode();
-		radioBandWidth = trxGetBandwidthIs25kHz();
+		if (cpsSession == false)
+		{
+			monitorModeEnd(); // S6 1.5.2: its release must not switch the receiver on in the session
+			radioMode = trxGetMode();
+			radioBandWidth = trxGetBandwidthIs25kHz();
+			cpsSession = true;
+		}
 		trxSetModeAndBandwidth(RADIO_MODE_NONE, radioBandWidth);
 		ticksTimerStart(&nextUpdateTimer, PIT_COUNTS_PER_UPDATE);
 	}
@@ -102,9 +147,17 @@ void uiCPSUpdate(uiCPSCommand_t command, int x, int y, ucFont_t fontSize, ucText
 		    LedWrite(LED_RED, 0);
 		    ledState = false;
 		    ledType = CPS_LED_NONE;
-		    trxSetRX();// Rx would be turned off at start of CPS by setting radio mode to none
-		    trxSetModeAndBandwidth(radioMode, radioBandWidth);
-		    menuSystemPopPreviousMenu();
+		    if (cpsSession) // S6 1.5.2: a second end, or one without a session, changes nothing
+		    {
+			    cpsSession = false;
+			    trxSetRX();// Rx would be turned off at start of CPS by setting radio mode to none
+			    trxSetModeAndBandwidth(radioMode, radioBandWidth);
+			    cpsToTheTop();
+			    if (cpsPlace() >= 0)
+			    {
+				    menuSystemPopPreviousMenu();
+			    }
+		    }
 			break;
 		default:
 			break;

@@ -88,6 +88,11 @@ bool s6SpdrRxPlaying(void)
 	return (spdr_rx_playing(&s6Rx) || s6R32Playing());
 }
 
+bool s6SpdrRxWrongKey(void)
+{
+	return ((s6Rx.state == SPDR_RX_REFUSED) && (s6Rx.refusedByFlags == false) && (s6SpdrRxPlaying() == false));
+}
+
 bool s6SpdrRxIsBoth(void)
 {
 	return s6R32Playing();

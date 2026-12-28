@@ -41,6 +41,14 @@ void s6ScanZoneConfigFromBlock(const uint8_t *blk, int len, int zoneIndexNumber,
 	}
 }
 
+void s6ScanP1InZone(s6ScanZoneConfig_t *cfg, bool (*isInZone)(int16_t channel))
+{
+	if ((cfg->p1 != S6_SCAN_PRI_SELECTED) && (cfg->p1 != S6_SCAN_PRI_NONE) && ((cfg->p1 > S6_SCAN_CHANNEL_MAX) || (isInZone((int16_t)cfg->p1) == false)))
+	{
+		cfg->p1 = S6_SCAN_PRI_SELECTED;
+	}
+}
+
 static int16_t resolve(uint16_t raw, int16_t selected)
 {
 	if (raw == S6_SCAN_PRI_SELECTED)
@@ -693,6 +701,31 @@ int s6ScanListRemove(int16_t *list, int count, int *next, int16_t ch)
 
 	*next = (kept % S6_SCAN_MAX_NUISANCE);
 	return kept;
+}
+
+static bool canPlay(const s6ScanPlays_t *channel, const s6ScanCallIs_t *call)
+{
+	if (channel->spdr != call->spdr)
+	{
+		return false;
+	}
+	if (call->spdr)
+	{
+		return (channel->key != 0); // an SPDR call always has a key
+	}
+	return (call->encrypted ? ((channel->key != 0) && ((call->key == 0) || (call->key == channel->key))) : (call->clear && (channel->named == false)));
+}
+
+bool s6ScanP1CanTake(const s6ScanPlays_t *home, const s6ScanPlays_t *p1, const s6ScanCallIs_t *call)
+{
+	bool right = (home->spdr == call->spdr);
+
+	if (right && call->heard && (call->forOther == false))
+	{
+		return false;
+	}
+	// 'home' may still open it (a late entry, a key check): only when it is known that it cannot
+	return (canPlay(p1, call) && ((canPlay(home, call) == false) || call->forOther || (right && call->otherKey)));
 }
 
 bool s6ScanMayPeek(bool sameBand, bool dmrSimplex)

@@ -279,15 +279,40 @@ void uiHomeScreenDrawIcon(int16_t x, int16_t y, const char *const *rows)
 	(void)drawIcon(x, y, rows);
 }
 
+// S6 1.5.2 (spec 2.2, 2.6): the antenna and the key icon come from one reading (uiUtilityKeyIconNow) and are drawn at the same moment. What
+// they show now; the status bar drawn alone (battery, lock, scan) keeps the antenna as it is.
+static bool receivingShown = false;
+static uint8_t keyIconShown = 0;
+
+#define ANTENNA_X 2
+
+// Grey when idle, green with a down arrow while receiving, red with an up arrow while transmitting. Returns the x after it.
+static int16_t drawAntenna(bool transmitting, bool receiving)
+{
+	int16_t x;
+
+	ink(TYT_BG, TYT_BG);
+	displayFillRect(ANTENNA_X, 1, 13, 11, false); // the antenna and its arrow
+	ink((transmitting ? TYT_RED : (receiving ? TYT_GREEN : TYT_DIM)), TYT_BG);
+	x = drawIcon(ANTENNA_X, 1, ICON_ANTENNA);
+	if (transmitting)
+	{
+		drawIcon((x + 1), 2, ICON_ARROW_UP);
+	}
+	else if (receiving)
+	{
+		drawIcon((x + 1), 4, ICON_ARROW_DOWN);
+	}
+	return x;
+}
+
 static void drawStatusBar(const uiHomeScreenData_t *data)
 {
 	char buffer[SCREEN_LINE_BUFFER_SIZE];
-	bool receiving = ((data->isTransmitting == false) && (data->receiverElsewhere == false) && (data->isReceivingCall ||
-			data->spdrReceiving || ((data->isDigital == false) && (currentRadioDevice->analogSignalReceived != 0))));
 	uint8_t batteryPercentage = ((data->batteryPercentage > 100) ? 100 : data->batteryPercentage);
 	int16_t batteryX = (DISPLAY_SIZE_X - 3 - 7);
 	int16_t batteryFill;
-	int16_t x = 2, xRight;
+	int16_t x, xRight;
 
 	ink(TYT_BG, TYT_BG);
 	displayFillRect(0, 0, DISPLAY_SIZE_X, HOME_STATUS_BAR_HEIGHT, false);
@@ -313,18 +338,7 @@ static void drawStatusBar(const uiHomeScreenData_t *data)
 	xRight -= ((strlen(buffer) * CHAR_WIDTH) + 5);
 
 	// --- Left side ---
-	// Antenna: grey when idle, green with a down arrow while receiving, red with an up arrow while transmitting
-	ink((data->isTransmitting ? TYT_RED : (receiving ? TYT_GREEN : TYT_DIM)), TYT_BG);
-	x = drawIcon(x, 1, ICON_ANTENNA);
-	if (data->isTransmitting)
-	{
-		drawIcon((x + 1), 2, ICON_ARROW_UP);
-	}
-	else if (receiving)
-	{
-		drawIcon((x + 1), 4, ICON_ARROW_DOWN);
-	}
-	x += 8;
+	x = (drawAntenna(data->isTransmitting, receivingShown) + 8);
 
 	// S6 1.3.23: the mode badge, after the antenna: DMR (blue; 1.3.41: clear or encrypted; 1.3.42: no KEY?), formerly KEY? (red, the
 	// channel's or the call's key is not in the radio), FM (green). The same while transmitting: the antenna shows it.
@@ -723,8 +737,6 @@ static void drawColumnNoKey(const uiHomeScreenData_t *data)
 // S6 1.3.42: the key icon's place on the card drawn last, and what it shows
 static int16_t keyIconY = CARD_KEY_Y;
 static bool keyIconPlaced = false;
-static uint8_t keyIconShown = 0;
-
 static void drawKeyIcon(uint8_t keyIcon)
 {
 	ink(TYT_CARD, TYT_CARD);
@@ -742,20 +754,65 @@ static void drawKeyIcon(uint8_t keyIcon)
 	keyIconShown = keyIcon;
 }
 
-bool uiHomeScreenRedrawKeyIcon(uint8_t keyIcon)
+// The key icon and the antenna alone, if one of them changed
+void uiHomeScreenRedrawKeyIcon(uint8_t keyIcon, bool transmitting, bool receiving)
 {
-	if (keyIconPlaced == false)
+	if ((keyIconPlaced == false) || ((keyIcon == keyIconShown) && (receiving == receivingShown)))
 	{
-		return false;
+		return;
+	}
+	if (receiving != receivingShown)
+	{
+		receivingShown = receiving;
+		(void)drawAntenna(transmitting, receiving);
+		displayRenderRows(0, 2);
 	}
 	drawKeyIcon(keyIcon);
 	displayRenderRows((keyIconY / 8), ((keyIconY + CARD_KEY_H + 7) / 8));
-	return true;
+	displayThemeResetToDefault();
 }
 
-uint8_t uiHomeScreenDrawnKeyIcon(void)
+// The line under the card. Zone "Test 2/2": the name, then the position of the channel in it. S6 1.3.67: during a call too (the
+// location lines are in the card), so that the signal bar is drawn in its place by every full drawing.
+// The name is medium if it fits beside the text at the right (4 pixels between them, as on the DM32), else small bold.
+static void drawZoneLine(const uiHomeScreenData_t *data)
 {
-	return keyIconShown;
+	char buffer[SCREEN_LINE_BUFFER_SIZE];
+	char place[SCREEN_LINE_BUFFER_SIZE] = "";
+	const char *zone = ((data->zoneText != NULL) ? data->zoneText : "");
+	const char *position = strrchr(zone, ' ');
+	size_t nameLen = ((position != NULL) ? (size_t)(position - zone) : strlen(zone));
+
+	if (nameLen > HOME_ZONE_MAX_LEN)
+	{
+		nameLen = HOME_ZONE_MAX_LEN;
+	}
+	snprintf(buffer, (nameLen + 1), "%s", zone);
+
+	if (data->stripRightText != NULL) // S6 1.3.17: the VFO's step
+	{
+		snprintf(place, sizeof(place), "%s", data->stripRightText);
+	}
+	else if (position != NULL)
+	{
+		snprintf(place, sizeof(place), "CH %s", (position + 1));
+	}
+
+	ink(TYT_TEXT, TYT_BG);
+	if ((4 + (nameLen * CHAR_WIDTH_MEDIUM) + 4 + (strlen(place) * CHAR_WIDTH)) <= (DISPLAY_SIZE_X - 4))
+	{
+		displayPrintCore(4, (STRIP_Y + 2), buffer, FONT_SIZE_3, TEXT_ALIGN_LEFT, false);
+	}
+	else
+	{
+		displayPrintCore(4, (STRIP_Y + 7), buffer, FONT_SIZE_1_BOLD, TEXT_ALIGN_LEFT, false);
+	}
+
+	if (place[0] != 0)
+	{
+		ink(TYT_DIM, TYT_BG);
+		printRight((DISPLAY_SIZE_X - 4), (STRIP_Y + 7), place, FONT_SIZE_1, CHAR_WIDTH);
+	}
 }
 
 void uiHomeScreenDraw(const uiHomeScreenData_t *data)
@@ -765,6 +822,7 @@ void uiHomeScreenDraw(const uiHomeScreenData_t *data)
 	ink(TYT_BG, TYT_BG);
 	displayFillRect(0, 0, DISPLAY_SIZE_X, DISPLAY_SIZE_Y, false);
 
+	receivingShown = data->receiving;
 	drawStatusBar(data);
 
 	// The card, with an edge in the colour of the mode on its left (S6 1.5.2: while the VFO scans too)
@@ -990,41 +1048,7 @@ void uiHomeScreenDraw(const uiHomeScreenData_t *data)
 	}
 	else
 	{
-		// Zone "Test 2/2": the name, then the position of the channel in it. S6 1.3.67: during a call too (the
-		// location lines are in the card), so that the signal bar is drawn in its place by every full drawing
-		const char *zone = ((data->zoneText != NULL) ? data->zoneText : "");
-		const char *position = strrchr(zone, ' ');
-		size_t nameLen = ((position != NULL) ? (size_t)(position - zone) : strlen(zone));
-
-		if (nameLen > HOME_ZONE_MAX_LEN)
-		{
-			nameLen = HOME_ZONE_MAX_LEN;
-		}
-
-		snprintf(buffer, (nameLen + 1), "%s", zone);
-		ink(TYT_TEXT, TYT_BG);
-
-		if (nameLen <= 12)
-		{
-			displayPrintCore(4, (STRIP_Y + 2), buffer, FONT_SIZE_3, TEXT_ALIGN_LEFT, false);
-		}
-		else
-		{
-			displayPrintCore(4, (STRIP_Y + 7), buffer, FONT_SIZE_1_BOLD, TEXT_ALIGN_LEFT, false); // a long name, in the small font
-		}
-
-		if (data->stripRightText != NULL) // S6 1.3.17: the VFO's step
-		{
-			ink(TYT_DIM, TYT_BG);
-			printRight((DISPLAY_SIZE_X - 4), (STRIP_Y + 7), data->stripRightText, FONT_SIZE_1, CHAR_WIDTH);
-		}
-		else if (position != NULL)
-		{
-			snprintf(buffer, sizeof(buffer), "CH %s", (position + 1));
-			ink(TYT_DIM, TYT_BG);
-			printRight((DISPLAY_SIZE_X - 4), (STRIP_Y + 7), buffer, FONT_SIZE_1, CHAR_WIDTH);
-		}
-
+		drawZoneLine(data);
 		uiHomeScreenDrawSignal(s6ShownSignalDbm(data->receiverElsewhere, data->telemetry.rssidBm)); // S6 1.3.31
 	}
 

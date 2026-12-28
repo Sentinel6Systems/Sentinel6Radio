@@ -1554,7 +1554,7 @@ static bool validateNewChannel(void)
 			tempChannel.txTone = currentChannelData->txTone;
 
 			// Codeplug string aren't NULL terminated.
-			snprintf(nameBuf, SCREEN_LINE_BUFFER_SIZE, "%s %d", currentLanguage->new_channel, newChannelIndex);
+			snprintfCut(nameBuf, SCREEN_LINE_BUFFER_SIZE, "%s %d", currentLanguage->new_channel, newChannelIndex);
 			memset(&tempChannel.name, 0xFF, sizeof(tempChannel.name));
 			memcpy(&tempChannel.name, nameBuf, strlen(nameBuf));
 
@@ -1752,7 +1752,7 @@ static void updateQuickMenuScreen(bool isFirstRun)
 
 			if (leftSide != NULL)
 			{
-				snprintf(buf, SCREEN_LINE_BUFFER_SIZE, "%s:%s", leftSide, (rightSideVar[0] ? rightSideVar : rightSideConst));
+				snprintfCut(buf, SCREEN_LINE_BUFFER_SIZE, "%s:%s", leftSide, (rightSideVar[0] ? rightSideVar : rightSideConst));
 			}
 			else
 			{

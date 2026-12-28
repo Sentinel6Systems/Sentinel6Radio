@@ -31,6 +31,7 @@ void s6SpdrRxBurst(int burst, const uint8_t in27[27]);
 bool s6SpdrRxTerminator(const uint8_t lc9[9]); // true: the reception ended
 void s6SpdrRxEnd(void);
 bool s6SpdrRxPlaying(void);
+bool s6SpdrRxWrongKey(void);  // S6 1.5.2: the call being received did not pass the key check
 bool s6SpdrRxIsBoth(void);    // the call that plays is one at 3200 (functions/s6_spdr_both_rx.h)
 bool s6SpdrRxWantsBoth(void); // listen to both time slots: no call at another rate plays
 uint32_t s6SpdrRxCallNumber(void); // changes with each call that starts to play; 0 while none plays

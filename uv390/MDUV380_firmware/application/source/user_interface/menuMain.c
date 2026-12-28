@@ -366,7 +366,7 @@ static const char *vfoLineText(int id, char *value, size_t valueSize)
 			{
 				CodeplugContact_t contact;
 
-				if ((EDC->contact != 0) && codeplugContactGetDataForIndex(EDC->contact, &contact))
+				if ((EDC->contact != 0) && codeplugContactGetDataForIndex(EDC->contact, &contact) && ((uint8_t)contact.name[0] != 0xFFU)) // 0xFF: S6 1.5.2: an empty place
 				{
 					codeplugUtilConvertBufToString(contact.name, name, 16);
 					snprintf(value, valueSize, "%.15s", name);
@@ -1117,12 +1117,12 @@ static void updateScreen(void)
 		else if ((rightSide[0] != 0) && (leftSide[0] == 0))
 		{
 			// S6 1.3.42: a name line (Contact, RX Group): one space in, the whole name (15 characters) in the value colour
-			snprintf(buf, sizeof(buf), " %s", rightSide);
+			snprintfCut(buf, sizeof(buf), " %s", rightSide);
 			menuDisplayEntry(i, mNum, buf, 1, THEME_ITEM_FG_MENU_ITEM, (readOnly ? THEME_ITEM_FG_OPTIONS_VALUE_RO : THEME_ITEM_FG_OPTIONS_VALUE), THEME_ITEM_BG);
 		}
 		else if (rightSide[0] != 0)
 		{
-			snprintf(buf, sizeof(buf), "%s:%s", leftSide, rightSide);
+			snprintfCut(buf, sizeof(buf), "%s:%s", leftSide, rightSide);
 			menuDisplayEntry(i, mNum, buf, (strlen(leftSide) + 1), THEME_ITEM_FG_MENU_ITEM,
 					(readOnly ? THEME_ITEM_FG_OPTIONS_VALUE_RO : THEME_ITEM_FG_OPTIONS_VALUE), THEME_ITEM_BG);
 		}

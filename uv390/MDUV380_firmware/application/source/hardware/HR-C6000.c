@@ -3224,6 +3224,24 @@ bool HRC6000CallIsHeard(void)
 	return (dmrAesRxHeard() != 0);
 }
 
+bool HRC6000CallHasOtherKey(void)
+{
+	if (hrc6000RxChannelIsSpdr())
+	{
+#if defined(S6_SPDR_SENDER)
+		return s6SpdrRxWrongKey();
+#else
+		return false;
+#endif
+	}
+	return (dmrAesRxKnownMuted() != 0);
+}
+
+bool HRC6000CallIsSpdr(void)
+{
+	return hrc.rxCallIsSpdr;
+}
+
 // S6 1.5.2: the scan waits for a call to open: it is known that this one will not (a call in clear on a channel with a
 // key, or another key). Never on an SPDR channel: these tests know nothing of its calls. Right after the start of a call
 // it can be the previous call's LC (see dmrAesRxPI): the scan asks for it to hold for a superframe.
@@ -3944,6 +3962,9 @@ static void hrc6000TaskFunction(void *data)
 			{
 				hrc6000Tick();
 			}
+#if defined(S6_SPDR_SENDER)
+			s6SpdrTxEncoderClose(); // S6 1.5.2: also when the radio has left DMR
+#endif
 
 //			timer_hrc6000task = 1; // Reset ISR activity marker
 //		}

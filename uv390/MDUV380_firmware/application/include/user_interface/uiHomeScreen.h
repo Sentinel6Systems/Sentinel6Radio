@@ -85,6 +85,7 @@ typedef struct
 	bool               tgOverridden;     // DMR: the talkgroup is not the one of the channel (manual override)
 	uint8_t            encState;         // DMR: 0 clear, 1 encrypted, 2 received call encrypted without a key
 	bool               keyMissing;       // S6 1.5.1: the channel shown names a key that is not in the radio: "No Key"
+	bool               receiving;        // S6 1.5.2: the radio receives: the green antenna, from the same reading as keyIcon
 	uint8_t            keyIcon;          // S6 1.3.42: s6KeyIcon_t, the confirmed key / crossed-out key / nothing
 	bool               isSpdr;           // S6 1.3.34: the channel shown is an SPDR channel (violet badge and edge)
 	bool               spdrBoth;         // S6 1.5.2: its SPDR Rate is 3200: the badge "SPDR+"
@@ -132,10 +133,9 @@ typedef struct
 
 // Draws the whole screen in the screen buffer
 void uiHomeScreenDraw(const uiHomeScreenData_t *data);
-// S6 1.3.42: the key icon alone, in the place the last drawing of the card gave it; false if no card is drawn
-bool uiHomeScreenRedrawKeyIcon(uint8_t keyIcon);
+// S6 1.3.42: the key icon alone, in the place the last drawing of the card gave it. S6 1.5.2: and the antenna with it; nothing if both are as drawn
+void uiHomeScreenRedrawKeyIcon(uint8_t keyIcon, bool transmitting, bool receiving);
 void uiHomeScreenDrawIcon(int16_t x, int16_t y, const char *const *rows); // S6 1.5.2
-uint8_t uiHomeScreenDrawnKeyIcon(void);
 // S6 1.3.21: redraws and shows the P1 cooldown bar alone, if its length changed (-1: none). True if it did.
 bool uiHomeScreenUpdateCooldown(int16_t permille);
 // Only redraws the status bar (mode, TS/CC, clock, power, battery)

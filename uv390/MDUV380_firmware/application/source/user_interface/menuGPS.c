@@ -1454,7 +1454,7 @@ static void s6LocationDraw(bool isFirstRun)
 	else
 	{
 		locCard(LOC_AMBER);
-		snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%s %s", ((mode == GPS_MODE_OFF) ? currentLanguage->gps : currentLanguage->no),
+		snprintfCut(buffer, SCREEN_LINE_BUFFER_SIZE, "%s %s", ((mode == GPS_MODE_OFF) ? currentLanguage->gps : currentLanguage->no),
 				((mode == GPS_MODE_OFF) ? currentLanguage->off : currentLanguage->gps));
 		locText(-1, LOC_CY + 26, buffer, FONT_SIZE_3, ((mode == GPS_MODE_OFF) ? LOC_AMBER : LOC_RED), LOC_CARD);
 	}

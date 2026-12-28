@@ -541,16 +541,6 @@ void die(bool usbMonitoring, bool maintainRTC, bool forceSuspend, bool safeBoot)
 	else
 	{
 		uint8_t batteryLowRetries = 50;
-#if !defined(PLATFORM_GD77S)
-		uint32_t prevPowerSwitchState =
-#if !defined(PLATFORM_RD5R)
-				(powerRotarySwitchIsOn() ? 0 : 1)
-#else
-				1
-#endif
-				;
-#endif
-
 #if defined(HAS_GPS)
 #if defined(LOG_GPS_DATA)
 		gpsLoggingStop();
@@ -622,8 +612,6 @@ void die(bool usbMonitoring, bool maintainRTC, bool forceSuspend, bool safeBoot)
 					wakeFromSleep();
 					return;
 				}
-
-				prevPowerSwitchState = powerSwitchState;
 			}
 #endif
 

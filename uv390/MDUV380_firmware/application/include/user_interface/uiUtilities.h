@@ -33,6 +33,9 @@
 #include "user_interface/menuSystem.h"
 #include "functions/settings.h"
 
+// S6 1.5.2: snprintf() for a line of the screen, where a text that is too long is meant to end at the edge
+int snprintfCut(char *buf, size_t size, const char *format, ...) __attribute__((format(printf, 3, 4)));
+
 
 #define COMPUTE_BUILD_YEAR \
     ( \
@@ -150,8 +153,8 @@ void uiUtilityDrawRSSIBarGraph(void);
 bool uiUtilityDrawTelemetryRx(int16_t y, int16_t historyY, int16_t historyHeight);
 bool uiUtilityHomeScreenIsActive(void);
 void uiUtilitySpdrCallScreenCheck(void); // S6 1.3.40 (M18)
-uint8_t uiUtilityKeyIconNow(void);   // S6 1.3.42: s6KeyIcon_t, the confirmed key icon now
-void uiUtilityKeyIconCheck(void);     // S6 1.3.42: redraws the key icon alone when it changed
+uint8_t uiUtilityKeyIconNow(bool *receiving); // S6 1.3.42: s6KeyIcon_t, the confirmed key icon now, and if the radio receives (the antenna)
+void uiUtilityKeyIconCheck(void);     // S6 1.3.42: redraws the key icon and the antenna alone when one changed
 void uiUtilityHomeScreenDraw(int txTimeSecs, bool showCall, const char *zoneText);
 void uiUtilityHomeScreenDrawStatusBar(void);
 // S6 1.3.25: what the VFO shows in its card, in each of its states (the classic drawing is gone)
@@ -201,6 +204,7 @@ extern const uint32_t VOICE_PROMPTS_FLASH_HEADER_ADDRESS; // S6 1.3.24: now the 
 void uiUtilityBuildTgOrPCDisplayName(char *nameBuf, int bufferLen);
 void acceptPrivateCall(uint32_t id, int timeslot);
 void monitorModeEnd(void); // S6 1.5.1
+void monitorModeCheck(void); // S6 1.5.2
 bool handleMonitorMode(uiEvent_t *ev);
 
 // TYT project: programmable buttons. A table of 10 bytes in the codeplug, written by the CPS (the Up/Down rows: S6 1.3.19).
@@ -221,6 +225,11 @@ enum
 	TYT_BTN_UPDOWN_LONG,   // front Up and Down keys, Long Press, repeating while held (0x7569)
 	TYT_BTN_NUM
 };
+
+// S6 1.5.2 (spec 4.4): the one lock key of this radio, and what the lock message says
+#define S6_LOCK_KEY         KEY_STAR
+#define S6_LOCK_KEY_BUTTON  TYT_BTN_STAR_LONG
+#define S6_LOCK_KEY_TEXT    "Hold *"
 enum // functions of a press
 {
 	TYT_FN_UNASSIGNED = 0,
@@ -272,7 +281,6 @@ extern bool keyBeepSilentRelease;
 void keyToneInstead(const int16_t *melody);
 void keyPressDoesNothing(uiEvent_t *ev);
 void menuKeyDoesNothing(uiEvent_t *ev);
-bool tytButtonsUnlockRequested(uint8_t key, uint16_t keyEvent, uint32_t buttons);
 
 // QuickKeys
 void saveQuickkeyMenuIndex(char key, uint8_t menuId, uint8_t entryId, uint8_t function);

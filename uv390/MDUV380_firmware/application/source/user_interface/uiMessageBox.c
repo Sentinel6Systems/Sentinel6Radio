@@ -394,7 +394,7 @@ static void displayMessage(void)
 			y = ((startY + (height >> 1)) - (FONT_SIZE_3_HEIGHT >> 1));
 		}
 
-		snprintf(msg, (decoration ? 15 : 17), "%s", uiDataGlobal.MessageBox.message);
+		snprintfCut(msg, (decoration ? 15 : 17), "%s", uiDataGlobal.MessageBox.message);
 		displayPrintCentered(y, msg, FONT_SIZE_3);
 	}
 }

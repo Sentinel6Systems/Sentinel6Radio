@@ -42,6 +42,8 @@ void dmrAesTxSkipBurst(void);                      /* S6 1.3.4: a voice burst we
 int  dmrAesTxActive(void);
 int  dmrAesRxHeard(void); /* S6 1.5.1: 1 = the received call is heard, 0 = muted or not known yet */
 int  dmrAesRxKnownMuted(void); /* S6 1.5.1: known to be muted (for the scan's watched channel) */
+uint8_t dmrAesRxCallKeyId(void); /* S6 1.5.2 */
+int  dmrAesRxEncryptedSeen(void); /* S6 1.5.2 */
 int  dmrAesRxClearSeen(void);
 uint8_t dmrAesRxAllowed(void);
 uint8_t dmrRxChannelKeyed(void); /* S6 1.5.1: the receiving channel names a key: what is not decrypted there is silence */

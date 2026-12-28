@@ -337,7 +337,7 @@ static void notificationDraw(void)
 			// Bearing and Distance values
 			displayThemeApply(THEME_ITEM_FG_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
 
-			snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%u%c", ((uint32_t)notificationData.bearingInfo.bearing), 176);
+			snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, "%u%c", ((unsigned int)notificationData.bearingInfo.bearing), 176);
 			displayPrintAt((BEARING_AND_DIST_X_CENTER - ((strlen(buffer) * 8) >> 1)),
 					(((DISPLAY_SIZE_Y >> 1) - 3) - FONT_SIZE_3_HEIGHT), buffer, FONT_SIZE_3);
 
@@ -348,7 +348,7 @@ static void notificationDraw(void)
 				uint32_t intPart = (distX10 / 10);
 				uint32_t decPart = (distX10 - (intPart * 10));
 
-				snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, (metric ? "%u.%u km" : "%u.%u mi"), intPart, decPart);
+				snprintf(buffer, SCREEN_LINE_BUFFER_SIZE, (metric ? "%u.%u km" : "%u.%u mi"), (unsigned int)intPart, (unsigned int)decPart);
 				displayPrintAt((BEARING_AND_DIST_X_CENTER - ((strlen(buffer) * 8) >> 1)),
 						(((DISPLAY_SIZE_Y >> 1) - 3) + 2), buffer, FONT_SIZE_3);
 			}
