@@ -516,25 +516,29 @@ static void full_box(const layout_t *l)
 	shadow_box(4 * s, 2 * s, l->w - 8 * s, gfx_height() - 6 * s, l->radius, s);
 }
 
-// The UV390's uiLockScreen.c, its places: 16, 32, 72 and 92 of 128, and the bar of the hold at 112
+// As the UV390's uiLockScreen.c. On its 128 rows the lines are at 16, 32, 72 and 92 and the bar at 114. The first two
+// lines hang on the upper edge, the others and the bar on the lower one, with the gaps in line heights: a taller screen has
+// more room in the middle and nowhere else. The bar is the UV390's without its edge line
 static void lock_screen(const layout_t *l, const s6_home_view_t *v)
 {
 	char hold[8] = "Hold  ";
-	int s = l->scale, h = gfx_height();
+	int s = l->scale, line = l->medium->h, last = gfx_height() - 20 * s - line;
 
 	hold[5] = v->unlock_key;
 	full_box(l);
-	centre(l->medium, 0, l->w, h * 16 / 128, v->ptt_locked ? "Keypad & PTT" : "Keypad", col(RED));
-	centre(l->medium, 0, l->w, h * 32 / 128, "Locked", col(RED));
-	centre(l->medium, 0, l->w, h * 72 / 128, hold, col(RED));
-	centre(l->medium, 0, l->w, h * 92 / 128, "to unlock", col(RED));
-	if (v->unlock != 0) {
-		int x = 20 * s, y = h * 112 / 128, w = l->w - 2 * x, full = w - 4 * s;
+	centre(l->medium, 0, l->w, 16 * s, v->ptt_locked ? "Keypad & PTT" : "Keypad", col(RED));
+	centre(l->medium, 0, l->w, 16 * s + line, "Locked", col(RED));
+	centre(l->medium, 0, l->w, last - line * 5 / 4, hold, col(RED));
+	centre(l->medium, 0, l->w, last, "to unlock", col(RED));
+	if (v->unlock != 0)
+		gfx_fill(22 * s, gfx_height() - 14 * s, (l->w - 44 * s) * (v->unlock > 1000 ? 1000 : v->unlock) / 1000, 4 * s, col(VALUE));
+}
 
-		for (int i = 0; i < s; i++)
-			gfx_rect(x + i, y + i, w - 2 * i, 8 * s - 2 * i, col(night ? RED : AMBER));
-		gfx_fill(x + 2 * s, y + 2 * s, full * (v->unlock > 1000 ? 1000 : v->unlock) / 1000, 4 * s, col(night ? RED : AMBER));
-	}
+// The word alone in the full box
+static void unlocked_screen(const layout_t *l)
+{
+	full_box(l);
+	centre(l->medium, 0, l->w, (gfx_height() - l->medium->h) / 2, "Unlocked", col(VALUE));
 }
 
 // The UV390's menuTxScreenHandleTxTermination: big, two words on two lines where one line has no room
@@ -913,11 +917,13 @@ void s6_home_draw(const s6_home_view_t *v)
 	const box_t *c = &l->card;
 
 	night = v->night;
-	if (v->refusal != NULL || v->lock_card) {
+	if (v->refusal != NULL || v->lock_card || v->unlocked) {
 		if (v->refusal != NULL)
 			refusal_screen(l, v->refusal, v->refusal_timeout);
-		else
+		else if (v->lock_card)
 			lock_screen(l, v);
+		else
+			unlocked_screen(l);
 		if (v->volume_shown)
 			volume_box(l, v->volume_name != NULL ? v->volume_name : "Volume", v->volume, v->volume_mono);
 		return;
@@ -1012,7 +1018,7 @@ void s6_menu_draw(bool is_night, const char *title, uint16_t count, uint16_t foc
 			gfx_text(f, x, ty, name, col(TEXT));
 			gfx_text(f, x + r.value_at * f->w, ty, r.text + r.value_at, col(r.read_only ? DIM : VALUE));
 		} else {
-			gfx_text(f, x, ty, r.text, col(night && r.figures != 0 ? GREEN : TEXT));	// (at night the UV390's contact red)
+			gfx_text(f, x, ty, r.text, col(TEXT));
 		}
 		if (r.figures != 0)
 			icon(l, r.figures == 1 ? ICON_PERSON : ICON_GROUP, l->tall ? 4 : 8, y + (l->tall ? (step - 18) / 2 : 4), col(i == focus ? BG : DIM));

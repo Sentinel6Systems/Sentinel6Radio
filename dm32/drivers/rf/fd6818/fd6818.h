@@ -119,6 +119,7 @@ typedef struct {
 #define FD6818_STATE_IDLE	0x0000u
 #define FD6818_STATE_RX		0xBFF1u
 #define FD6818_STATE_TX		0xC1FEu
+#define FD6818_STATE_TX_NO_MIC	0xC1FAu	// TX with the microphone ADC (b2) off (fd6818_tx_mic)
 // The default 0x43 bandwidths; fd6818_variant_t holds each board's
 #define FD6818_BW_FM_25K	0x3028u
 #define FD6818_BW_FM_12K5	0x4008u
@@ -217,6 +218,11 @@ void fd6818_fm_tx_prepare(fd6818_t *dev);
 void fd6818_fm_tx_cal(fd6818_t *dev, uint8_t cal);
 // 0x50 TX audio: unmuted after each switch to TX (FM and every DMR burst), muted when the transmission ends
 void fd6818_tx_audio(fd6818_t *dev, bool on);
+// FM transmit: idle to TX with the chip's own audio input open, or shut from the start (S6: the talk permit)
+void fd6818_fm_tx_state(fd6818_t *dev, bool mic);
+// FM transmit: the chip's own audio input open or shut, the carrier kept: 0x30 b2 (the microphone ADC) and the
+// mute of 0x50, straight from TX to TX. Whatever is wired to that input is off the air, the microphone too. Outside TX: nothing
+void fd6818_tx_mic(fd6818_t *dev, bool on);
 // TX CTCSS from the FD6818 (hz_x10 = 0: sub-audio off)
 void fd6818_set_tx_ctcss(fd6818_t *dev, uint16_t hz_x10);
 // Sub-audio detect for receive: CTCSS (value = Hz x 10), DCS normal or inverted (value = the 9-bit code), or off.

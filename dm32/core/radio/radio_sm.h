@@ -581,6 +581,7 @@ typedef struct {
 		uint32_t calls;
 	} s6_card;
 	s6_mic_hold_t s6_mic;		// when its microphone is silent (s6_mic_hold.h)
+	uint8_t s6_air;			// the warning that sounds while it sends, on a board with hal_audio_t.air_tone (beep_t)
 	bool s6_mic_off;		// the board's FM microphone is off for it (hal_radio_t.tx_mic)
 	uint8_t s6_rx_beep;		// a receive tone that waits for the End-of-TX or time-out tone's end
 	uint32_t s6_permit_ms;

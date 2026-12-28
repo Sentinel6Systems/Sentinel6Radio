@@ -53,6 +53,7 @@ static uint32_t now, note_until, lock_until;
 static bool about;			// About is up: the brand screen
 static const radio_view_t *seen;	// the view of the last pass, for the menu's keys
 static const char *note;
+static const char unlocked_note[] = "Unlocked";	// a full screen, the other notes are a box
 static bool note_deny;			// it is a refused PTT's text, which stays after PTT is let go
 static uint8_t deny_seen;		// the refusal of the last pass (tx_deny_t)
 static bool card_held;			// the CALL card is up after its call
@@ -450,7 +451,7 @@ void ui_s6_draw(const radio_view_t *v, const ui_state_t *s)
 		.offset_hz = (int32_t)(ch->tx_hz - ch->rx_hz), .fine = ch->rx_hz % 100u != 0,
 		.zone = v->vfo ? "VFO" : v->zone_name, .noise_dbm = away ? S6_NO_RSSI : noise_dbm,
 		.mic = v->state == RS_TX && !v->tone_burst ? mic_bar() : 0,
-		.tx_ms = v->tx_elapsed_ms, .tot_s = v->tot_s, .unlock_key = s6_keys_unlock_key(table), .ptt_locked = !s->ptt_locked,
+		.tx_ms = v->tx_elapsed_ms, .tot_s = v->tot_s, .unlock_key = S6_LOCK_SIGN, .ptt_locked = !s->ptt_locked,
 	};
 #if CONFIG_SPDR
 	// The badge says SPDR+ for 3200: the channel's rate, or during a call that the user hears the call's
@@ -632,6 +633,7 @@ void ui_s6_draw(const radio_view_t *v, const ui_state_t *s)
 	h.refusal = v->state == RS_TX_DENIED ? refusal(&v->ch, v->tx_deny) : NULL;
 	h.refusal_timeout = v->tx_deny == TXDENY_TIMEOUT || v->tx_deny == TXDENY_NO_REPEATER;
 	h.message = note;
+	h.unlocked = note == unlocked_note;
 	h.volume_shown = vol_drawn = vol_shown;
 	h.volume_mono = ui_s6_settings()->volume_mono;
 	h.volume = bar_squelch ? bar_level : (uint8_t)(vol < 0 ? 0 : vol);
@@ -1190,11 +1192,9 @@ static bool screen_key(const input_event_t *ev)
 		ui_s6_light_switch(now);
 		if (ev->action == ACT_S6_SIDE_1 || ev->action == ACT_S6_SIDE_2)
 			return true;	// no tone: a side button is no key
-		if (!ui_st.locked || (ev->action == ACT_QUICK ? '*' : '#') != s6_keys_unlock_key(table)) {
-			plain_tone(ev);
-			toned = true;
-			return true;
-		}			// (the key that unlocks goes on unlocking)
+		plain_tone(ev);
+		toned = true;
+		return true;
 	}
 	if (cps_up)
 		return true;
@@ -1434,7 +1434,7 @@ static void refusal_stays(const radio_view_t *v)
 		say(refusal(&v->ch, why));
 		note_until = now + (why == TXDENY_TIMEOUT || why == TXDENY_NO_REPEATER ? 500 : 450);
 		note_deny = true;
-	} else if (note_deny && v->state == RS_TX) {
+	} else if ((note_deny || note == unlocked_note) && v->state == RS_TX) {
 		note = NULL;
 	}
 	deny_seen = why;
@@ -1444,7 +1444,7 @@ static void refusal_stays(const radio_view_t *v)
 static void unlocked(void)
 {
 	ui_s6_lock(false);
-	say_short("Unlocked");
+	say_short(unlocked_note);
 }
 
 void ui_s6_auto_locked(void)
@@ -2016,7 +2016,7 @@ bool ui_s6_key(const radio_view_t *v, const input_event_t *ev, bool home)
 	if (v->state == RS_TX && ui_s6_settings()->ptt_latch && ev->gesture == GESTURE_PRESS && ev->action != ACT_PTT)
 		radio_req_ptt_unlatch();
 	if (ui_st.locked) {
-		switch (s6_keys_locked(&unlock, table, ui_s6_settings()->knob_free, ev, input_long_ms(), now)) {
+		switch (s6_keys_locked(&unlock, ui_s6_settings()->knob_free, ev, input_long_ms(), now)) {
 		case S6_LOCKED_SHOW:
 			lock_until = now + NOTE_MS;
 			break;
@@ -2025,9 +2025,6 @@ bool ui_s6_key(const radio_view_t *v, const input_event_t *ev, bool home)
 			step_channel(v, ev->value);
 			if (!scans(v))
 				ui_s6_list_tone(key_first);
-			break;
-		case S6_LOCKED_OPEN:
-			unlocked();
 			break;
 		default:
 			break;

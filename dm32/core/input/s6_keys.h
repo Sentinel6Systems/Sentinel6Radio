@@ -5,15 +5,14 @@
  *
  * A board maps its keys to roles in its key map. The roles are actions of hal_input.h:
  *   ACT_SELECT Green, ACT_BACK Red, ACT_NAV_UP / DOWN, ACT_QUICK *, ACT_CONTEXT #, ACT_DIGIT_0..9, ACT_ENC_STEP the knob,
- *   ACT_S6_SIDE_1 / 2 the side buttons, ACT_LOCK Keypad Lock and ACT_VOLUME on a radio with a key for them, ACT_PTT.
+ *   ACT_S6_SIDE_1 / 2 the side buttons, ACT_VOLUME on a radio with a key for it, ACT_PTT.
  * With CONFIG_S6_KEYS the key engine (input_engine.c) adds to an event the side buttons that were held when its key went
  * down (input_event_t.with), and reports a side button by itself like this:
  *   DOWN; LONG at the long press time; on release PRESS (a short press), then UP, value 1 after a long press.
  *   LONG, PRESS and value 1 only if nothing else was pressed or turned with it.
  * Every other key also gives UP after a long press: what a hold changed is saved then.
  *
- * Some radios can't report every pair (on the DM-32 Side Button 1 hides 2, 5, 8 and 0, Side Button 2 hides 1, 4, 7 and
- * *). So either side button works with a digit and with *.
+ * With a digit and with * only Side Button 2 has a function, with Back both have.
  */
 #ifndef S6_KEYS_H
 #define S6_KEYS_H
@@ -29,6 +28,12 @@ enum { S6_SLOT_SIDE1_SHORT, S6_SLOT_SIDE1_LONG, S6_SLOT_SIDE2_SHORT, S6_SLOT_SID
 enum { S6_FN_NONE, S6_FN_MONITOR, S6_FN_SCAN, S6_FN_TALKAROUND, S6_FN_LOCK, S6_FN_DISPLAY, S6_FN_VOX, S6_FN_GPS, S6_FN_VFO,
        S6_FN_BACKLIGHT, S6_FN_COUNT };
 enum { S6_KNOB_CHANNEL, S6_KNOB_ZONE, S6_KNOB_POWER, S6_KNOB_TALKGROUP /* as Unassigned */, S6_KNOB_COUNT };
+
+// The lock key of this radio: held, it locks; held for 4 s, it unlocks. No button and no other key does either.
+// A radio with the lock printed on its # key: ACT_CONTEXT here, nothing else changes
+#define S6_LOCK_KEY	ACT_QUICK
+#define S6_LOCK_SLOT	(S6_LOCK_KEY == ACT_QUICK ? S6_SLOT_STAR_LONG : S6_SLOT_HASH_LONG)
+#define S6_LOCK_SIGN	(S6_LOCK_KEY == ACT_QUICK ? '*' : '#')	// as the lock screen names it
 
 typedef enum {
 	S6_CMD_NONE,
@@ -66,7 +71,8 @@ typedef struct {
 	int8_t arg;
 } s6_cmd_t;
 
-// The table in use from the codeplug's bytes: a byte that is not valid in its slot is that slot's default
+// The table in use from the codeplug's bytes: a byte that is not valid in its slot is that slot's default. The lock key's
+// slot is always Keypad Lock, and Keypad Lock in any other slot is Unassigned
 void s6_keys_table(const uint8_t raw[S6_KEYS_TABLE_LEN], uint8_t table[S6_KEYS_TABLE_LEN]);
 // What a side button does by itself: the same everywhere
 s6_cmd_t s6_keys_side(const uint8_t table[S6_KEYS_TABLE_LEN], const input_event_t *ev);
@@ -83,13 +89,9 @@ typedef enum {
 	S6_LOCKED_NONE,
 	S6_LOCKED_SHOW,		// show the lock screen
 	S6_LOCKED_CHANNEL,	// the knob is left free (Channel Knob When Locked): it changes the channel
-	S6_LOCKED_OPEN,		// unlocked by a side button that has Keypad Lock
 } s6_locked_t;
-s6_locked_t s6_keys_locked(s6_unlock_t *u, const uint8_t table[S6_KEYS_TABLE_LEN], bool knob_free, const input_event_t *ev,
-			   uint16_t long_ms, uint32_t now);
-// How long the unlock key has been held, 0 = it isn't: the bar on the lock screen. From S6_UNLOCK_MS on: unlock
+s6_locked_t s6_keys_locked(s6_unlock_t *u, bool knob_free, const input_event_t *ev, uint16_t long_ms, uint32_t now);
+// How long the lock key has been held, 0 = it isn't: the bar on the lock screen. From S6_UNLOCK_MS on: unlock
 uint32_t s6_keys_unlock_held(const s6_unlock_t *u, uint32_t now);
-// The key the lock screen names, '*' or '#'. * also when neither has Keypad Lock, so Auto Lock can always be undone
-char s6_keys_unlock_key(const uint8_t table[S6_KEYS_TABLE_LEN]);
 
 #endif

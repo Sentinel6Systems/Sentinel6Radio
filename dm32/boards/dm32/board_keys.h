@@ -21,7 +21,7 @@ static const keymap_entry_t keymap[] = {
 	{ KEY_8, ACT_DIGIT_8, ACT_DIGIT_8, false, false, 0 },
 	{ KEY_9, ACT_DIGIT_9, ACT_DIGIT_9, false, false, 0 },
 #if CONFIG_S6_KEYS
-	// Held, SK1 hides 2, 5, 8 and 0, SK2 hides 1, 4, 7 and * (hardware-dm32.md 6.2)
+	// Held, SK1 grounds the column of 2, 5, 8 and 0, SK2 that of 1, 4, 7 and *: input_dm32.c reads those keys from the rows
 	{ KEY_SK1, ACT_S6_SIDE_1, ACT_S6_SIDE_1, true, false, 0 },
 	{ KEY_SK2, ACT_S6_SIDE_2, ACT_S6_SIDE_2, true, false, 0 },
 #else

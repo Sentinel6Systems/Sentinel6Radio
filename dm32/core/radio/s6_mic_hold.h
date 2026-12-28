@@ -32,6 +32,12 @@ static inline uint8_t s6_permit_lead(uint16_t delay_ms)
 	return delay_ms > S6_PERMIT_LINK_MS ? (uint8_t)((delay_ms - S6_PERMIT_LINK_MS + S6_PERMIT_PERIOD_MS - 1u) / S6_PERMIT_PERIOD_MS) : 0;
 }
 
+// DMR and SPDR count a longer delay in whole bursts, rounded up (the UV390's s6SpdrStartToneDelay)
+static inline uint16_t s6_permit_start_bursts_ms(uint16_t delay_ms)
+{
+	return (uint16_t)(S6_PERMIT_LINK_MS + s6_permit_lead(delay_ms) * S6_PERMIT_PERIOD_MS);
+}
+
 // Written by the radio task, read by the audio side at any moment: every change goes from silent to silent, or in one write
 typedef struct {
 	volatile bool waiting, sounding, sounded, let_go;
@@ -58,6 +64,15 @@ static inline void s6_mic_hold_up(s6_mic_hold_t *h, uint32_t now)
 {
 	h->since = now;
 	h->up = true;
+}
+
+// The talk permit is asked for now and sounds from starts on: late (another tone was in its way), the microphone opens later too
+static inline void s6_mic_hold_late(s6_mic_hold_t *h, uint32_t starts)
+{
+	uint32_t open = starts - h->since + S6_PERMIT_TONE_MS + S6_PERMIT_GAP_MS;
+
+	if (h->timed && h->up && open > h->open_ms)
+		h->open_ms = open;
 }
 
 // A tone sounds from now on, or none does. permit: it is the talk permit

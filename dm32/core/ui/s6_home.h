@@ -71,6 +71,7 @@ typedef struct {
 	uint8_t mic;			// 0..100
 	// The locked keypad, on the whole screen
 	bool lock_card;
+	bool unlocked;			// the keys are free again: a full screen for a second
 	bool ptt_locked;		// Auto Lock: PTT too
 	char unlock_key;		// '*' or '#'
 	uint16_t unlock;		// how far the hold is, 0..1000

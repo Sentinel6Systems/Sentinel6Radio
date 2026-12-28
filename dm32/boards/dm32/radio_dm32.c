@@ -150,6 +150,8 @@ static radio_bw_t rx_bw = RADIO_BW_12K5;
 static subtone_t rx_tone;
 static bool have_rx;
 static bool transmitting;
+static bool tone_open;	// a tone that must be sent (tx_tone) has the FD6818's input open
+static bool mic_off, mic_wait, tail_runs;	// tx_mic wants it shut; it opens at the DCS tail's end; that tail runs
 static uint32_t tx_hz;		// TX frequency: the FM tone deviation, the LNA band between DMR bursts
 static bool tx_wide;
 static volatile bool dmr_keyed;		// DMR transmission on: the burst sequence may key the PA
@@ -746,11 +748,10 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tone)
 			tone != NULL ? tone->value : 0);	// before FM_PTT: the modem takes the DCS code then
 		hrc7000_fm_tx(&modem, tx_wide);
 		if (!BOARD_PATH_PIN_BY_MODE) {
-			hrc_pin_write(PIN_MIC_PATH, true);
+			hrc_pin_write(PIN_MIC_PATH, !mic_off);	// the talk permit's hold shut it before the key-up
 		}
 		fd6818_set_bandwidth(&fd, fm_bw_reg(bw));
-		fd6818_set_state(&fd, FD6818_STATE_TX);
-		fd6818_tx_audio(&fd, true);
+		fd6818_fm_tx_state(&fd, !mic_off);
 		if (rf_b) {
 			hal_delay_ms(1);
 		}
@@ -769,8 +770,14 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tone)
 	return true;
 }
 
+static void mic_ways(bool on);
+
 static void tx_end(bool keep)
 {
+	if (transmitting && mode == RADIO_MODE_FM) {
+		tone_open = false;
+		mic_ways(false);	// silent at once, so before the power goes down (about 12 ms)
+	}
 	dmr_disarm();
 	fm_top = 0u;	// before the ramp down: a drive sweep's next write is refused
 	fm_key_down();
@@ -785,6 +792,8 @@ static void tx_end(bool keep)
 		hrc7000_fm_idle(&modem);
 	}
 	transmitting = false;
+	tail_runs = mic_wait = false;	// hrc7000_fm_idle ended a tail
+	hrc7000_codec_mute(&modem, mic_off, false);	// the receiver's microphone again (the meter, VOX)
 	ring_play();
 	if (have_rx) {
 		retune(keep);
@@ -837,6 +846,32 @@ static void dmr_tx_end(void)
 	tx_end(true);
 }
 
+// The FM microphone off and on while it sends: it takes the DMR path, where the codec's mute holds it (as
+// afsk_tx_route does). In DMR and SPDR the silence before the voice coder does it (dmr_mic_gate). The FD6818 shuts its own audio
+// input as well, so the talk permit is not sent. Off until the talk permit is over, during the time-out warning and the 1750 Hz
+// tone. On may come after the transmission: the switch is speaker_source's then
+// A tone that must be sent (1750 Hz) keeps the FD6818's input open. Only the switch and the mute hold then
+// The DCS turn-off tail mutes the same way: neither opens the microphone while the other wants it shut
+static void mic_ways(bool on)
+{
+	hrc7000_codec_mute(&modem, !on, false);
+	if (!BOARD_PATH_PIN_BY_MODE && transmitting) {
+		hrc_pin_write(PIN_MIC_PATH, on && mode == RADIO_MODE_FM);
+	}
+	if (transmitting && mode == RADIO_MODE_FM) {
+		fd6818_tx_mic(&fd, on || tone_open);
+	}
+}
+
+static void tx_mic(bool on)
+{
+	mic_off = !on;
+	mic_wait = on && tail_runs && transmitting;
+	if (mic_wait) {
+		return;
+	}
+	mic_ways(on);
+}
 
 // FM TX tone (1750 Hz burst, roger beep, Morse): the modem's DTMF sender as a single tone (modem-hrc7000.md 8.3).
 // hrc7000_fm_idle() at the end of the transmission gives the microphone back
@@ -846,7 +881,14 @@ static bool tx_tail(bool on)
 	if (!transmitting || mode != RADIO_MODE_FM) {
 		return false;
 	}
-	return hrc7000_tx_tail(&modem, on);
+	bool tail = hrc7000_tx_tail(&modem, on);
+	tail_runs = on && tail;
+	if (tail_runs) {
+		mic_ways(false);
+	} else if (!on) {
+		tx_mic(!mic_off);
+	}
+	return tail;
 }
 
 static bool tx_tone(uint16_t hz)
@@ -855,6 +897,11 @@ static bool tx_tone(uint16_t hz)
 		return false;
 	}
 	hrc7000_tx_tone(&modem, hz, hrc7000_dtmf_dev(tx_hz, tx_wide));
+	// Not for a DTMF key: in the talk permit's hold an open input would send the pips
+	tone_open = hz != 0;
+	if (mic_off || tail_runs) {
+		fd6818_tx_mic(&fd, tone_open);
+	}
 	return true;
 }
 
@@ -1155,6 +1202,13 @@ bool dm32_chip_reg(uint8_t chip, uint8_t page, uint8_t reg, uint32_t *val, bool 
 // 16-bit PCM at -31 dBFS still has 60 dB and more over its quantization, so the analogue gain buys nothing audible
 #define MIC_PCM_DB		12
 
+// The talk permit and the two warnings while it sends go by the speaker buffer
+const hal_audio_t dm32_audio = {
+	HRC_AUDIO_PCM_OPS,
+	.air_tone = hrc_audio_pcm_air_tone,
+	.air_tone_at = hrc_audio_pcm_air_at,
+};
+
 const hal_radio_t dm32_radio = {
 	.mic_pcm_db = MIC_PCM_DB,
 #if CONFIG_SPDR
@@ -1168,6 +1222,7 @@ const hal_radio_t dm32_radio = {
 	.dmr_tx_end = hrc_dmr_tx_end,
 	.tx_tone = tx_tone,
 	.tx_tail = tx_tail,
+	.tx_mic = tx_mic,
 	.tx_tone_key = tx_tone_key,
 	.tx_tone_side = tx_tone_side,
 #if CONFIG_DTMF

@@ -5,6 +5,7 @@
 // on our slot, and do we play it) and the TX side (tx_*: from PTT to the modem's tx_done). RX bursts are ignored while
 // the modem transmits (their status can't be trusted then, docs/spec/dmr-modem.md 6.5).
 #include <string.h>
+#include "hal_time.h"
 #include "dmr/call/dmr_call.h"
 #include "dmr/call/s6_rxfilter.h"
 #include "spdr/spdr_32.h"
@@ -52,6 +53,9 @@ typedef struct {
 	bool has_burst;
 	uint32_t arg;
 	dmr_burst_t burst;
+#if CONFIG_S6_TONES
+	uint32_t at;	// hal_millis() in the modem's interrupt: the talk permit counts from there, not from the next poll
+#endif
 } evq_item_t;
 
 static evq_item_t evq[DMR_CALL_EVQ_DEPTH];
@@ -596,6 +600,9 @@ static void on_event(const dmr_event_t *ev, void *ctx)
 	evq_item_t *it = &evq[head & (DMR_CALL_EVQ_DEPTH - 1)];
 
 	it->kind = ev->kind;
+#if CONFIG_S6_TONES
+	it->at = hal_millis();
+#endif
 	it->ts = ev->ts;
 	it->arg = ev->arg | (ev->kind == DMR_EV_RC ? (uint32_t)ev->flags << 16 : 0u);
 	it->has_burst = ev->kind == DMR_EV_BURST_RX && ev->burst != NULL;
@@ -3249,6 +3256,10 @@ static void handle_event(const evq_item_t *it, uint32_t now)
 			if (s.tx == TX_ON && s.started == 1) {
 				s.tx_heard_ms = now;	// the drop check's reference until the repeater is heard
 				s.view.tx_air_ms = now;
+#if CONFIG_S6_TONES
+				if ((int32_t)(now - it->at) > 0)	// (never after now)
+					s.view.tx_air_ms = it->at;
+#endif
 				s.view.tx_air = !s.stop_req;
 			}
 		}

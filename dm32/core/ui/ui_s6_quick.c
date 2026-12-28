@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Sentinel6 Systems
 /*
- * S6: the Quick Keys, as the UV390 1.5.0 has them (its applicationMain.c, codeplug.c): a side button with a digit.
+ * S6: the Quick Keys, as the UV390 1.5.0 has them (its applicationMain.c, codeplug.c): Side Button 2 with a digit.
  *   - Home screen: does what the digit holds. A zone is selected, a Location Info page opens. Held: the digit is empty
  *     again, with a tone of its own.
  *   - Zone Setup and Location Info: puts the line with the mark, or the page, on the digit. Only an empty digit takes it: the accept tone, else the error tone. Held, and in any other menu: refused.
@@ -161,7 +161,7 @@ bool ui_s6_quick_key(const input_event_t *ev, uint8_t menu, uint16_t entry)
 	uint16_t v = menu == 0 ? entry : (uint16_t)(QK_MENU | (unsigned)menu << 10 | (menu == S6_QK_LOCATION ? (unsigned)entry << 5 : entry));
 	uint8_t key = (uint8_t)(ev->action - ACT_DIGIT_0);
 
-	if (ev->with == 0 || ev->action < ACT_DIGIT_0 || ev->action > ACT_DIGIT_9)
+	if (ev->with != INPUT_WITH_SIDE_2 || ev->action < ACT_DIGIT_0 || ev->action > ACT_DIGIT_9)
 		return false;
 	if (ev->gesture == GESTURE_PRESS)
 		ui_s6_key_tone(empty(slot(key)) && put(key, v) ? BEEP_ACCEPT : BEEP_ERROR);
@@ -170,7 +170,7 @@ bool ui_s6_quick_key(const input_event_t *ev, uint8_t menu, uint16_t entry)
 
 bool ui_s6_quick_held(const input_event_t *ev)
 {
-	if (ev->with == 0 || ev->action < ACT_DIGIT_0 || ev->action > ACT_DIGIT_9 || ev->gesture != GESTURE_LONG)
+	if (ev->with != INPUT_WITH_SIDE_2 || ev->action < ACT_DIGIT_0 || ev->action > ACT_DIGIT_9 || ev->gesture != GESTURE_LONG)
 		return false;
 	ui_s6_tone(BEEP_REFUSED);
 	return true;

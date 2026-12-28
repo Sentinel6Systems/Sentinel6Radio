@@ -31,6 +31,11 @@ void s6_keys_table(const uint8_t raw[S6_KEYS_TABLE_LEN], uint8_t table[S6_KEYS_T
 		if ((i == S6_SLOT_SIDE1_SHORT || i == S6_SLOT_SIDE2_SHORT || i == S6_SLOT_STAR_LONG || i == S6_SLOT_HASH_LONG) &&
 		    raw[i] == S6_FN_MONITOR)
 			table[i] = S6_FN_NONE;	// Monitor needs a side button that is held: Unassigned, as on the UV390
+		// Only the lock key locks; an old codeplug may have it on another one
+		if (i == S6_LOCK_SLOT)
+			table[i] = S6_FN_LOCK;
+		else if (i <= S6_SLOT_SIDE2_LONG || i == S6_SLOT_STAR_LONG || i == S6_SLOT_HASH_LONG)
+			table[i] = table[i] == S6_FN_LOCK ? S6_FN_NONE : table[i];
 	}
 }
 
@@ -133,8 +138,10 @@ s6_cmd_t s6_keys_home(const uint8_t table[S6_KEYS_TABLE_LEN], bool vfo, const in
 	if (ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9) {
 		int n = ev->action - ACT_DIGIT_0;
 
-		if (ev->with != 0)
+		if (ev->with == INPUT_WITH_SIDE_2)
 			return cmd(hold ? S6_CMD_QUICK_CLEAR : S6_CMD_QUICK, n);
+		if (ev->with != 0)
+			return cmd(S6_CMD_ERROR, 0);
 		return vfo && hold && n == 0 ? cmd(S6_CMD_ERROR, 0) : cmd(S6_CMD_DIGIT, n);
 	}
 	switch (ev->action) {
@@ -148,14 +155,12 @@ s6_cmd_t s6_keys_home(const uint8_t table[S6_KEYS_TABLE_LEN], bool vfo, const in
 		return cmd(S6_CMD_RED, 0);	// held too: there is one VFO
 	case ACT_QUICK:
 		if (ev->with != 0)
-			return cmd(vfo ? S6_CMD_VFO_MODE : S6_CMD_ERROR, 0);
+			return cmd(vfo && ev->with == INPUT_WITH_SIDE_2 ? S6_CMD_VFO_MODE : S6_CMD_ERROR, 0);
 		return hold ? key_hold(table[S6_SLOT_STAR_LONG]) : cmd(S6_CMD_STAR, 0);
 	case ACT_CONTEXT:
 		if (vfo && ev->with == INPUT_WITH_SIDE_2)	// the VFO only: a channel's Contact is the CPS's
 			return cmd(S6_CMD_CONTACTS, 0);
 		return ev->with != 0 || !hold ? cmd(S6_CMD_ERROR, 0) : key_hold(table[S6_SLOT_HASH_LONG]);
-	case ACT_LOCK:
-		return cmd(ev->with == 0 ? S6_CMD_LOCK : S6_CMD_ERROR, 0);
 	case ACT_VOLUME:
 		return cmd(ev->with == 0 ? S6_CMD_VOLUME : S6_CMD_ERROR, 0);
 	case ACT_NAV_LEFT:	// P1 and P2 on the DM32: no function on the home screen
@@ -166,38 +171,11 @@ s6_cmd_t s6_keys_home(const uint8_t table[S6_KEYS_TABLE_LEN], bool vfo, const in
 	}
 }
 
-char s6_keys_unlock_key(const uint8_t table[S6_KEYS_TABLE_LEN])
-{
-	return table[S6_SLOT_STAR_LONG] != S6_FN_LOCK && table[S6_SLOT_HASH_LONG] == S6_FN_LOCK ? '#' : '*';
-}
-
-static bool unlocks(const uint8_t *table, uint8_t action)
-{
-	switch (action) {
-	case ACT_LOCK:
-		return true;
-	case ACT_QUICK:
-		return s6_keys_unlock_key(table) == '*';
-	case ACT_CONTEXT:
-		return table[S6_SLOT_HASH_LONG] == S6_FN_LOCK;
-	default:
-		return false;
-	}
-}
-
-s6_locked_t s6_keys_locked(s6_unlock_t *u, const uint8_t table[S6_KEYS_TABLE_LEN], bool knob_free, const input_event_t *ev,
-			   uint16_t long_ms, uint32_t now)
+s6_locked_t s6_keys_locked(s6_unlock_t *u, bool knob_free, const input_event_t *ev, uint16_t long_ms, uint32_t now)
 {
 	if (ev->action == ACT_ENC_STEP)
 		return ev->with == 0 && knob_free ? S6_LOCKED_CHANNEL : S6_LOCKED_SHOW;
-	if (ev->action == ACT_S6_SIDE_1 || ev->action == ACT_S6_SIDE_2) {
-		if (side(table, ev).id == S6_CMD_LOCK) {
-			u->held = false;
-			return S6_LOCKED_OPEN;
-		}
-		return ev->gesture == GESTURE_PRESS || ev->gesture == GESTURE_LONG ? S6_LOCKED_SHOW : S6_LOCKED_NONE;
-	}
-	if (unlocks(table, ev->action) && ev->with == 0) {
+	if (ev->action == S6_LOCK_KEY && ev->with == 0) {
 		if (ev->gesture == GESTURE_UP)
 			u->held = false;
 		if (ev->gesture == GESTURE_LONG) {	// the hold began one long press ago

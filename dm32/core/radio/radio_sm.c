@@ -309,6 +309,65 @@ static bool s6_tones_on_air(const radio_sm_t *sm)
 {
 	return (board.caps & (sm->view.ch.mode == RADIO_MODE_DMR ? CAP_BEEP_NOT_ON_AIR : CAP_BEEP_NOT_IN_FM_TX)) == 0;
 }
+
+// This board has a way of its own for the two warnings that may be heard while it sends
+static bool s6_air_way(const radio_sm_t *sm)
+{
+	return !s6_tones_on_air(sm) && board.audio != NULL && board.audio->air_tone != NULL;
+}
+
+// The talk permit sounds after the key-up, by the over's clock
+static bool s6_permit_on_air(const radio_sm_t *sm)
+{
+	return s6_tones_on_air(sm) || s6_air_way(sm);
+}
+
+// That way needs this long from beep() to the first sound, at most, computed from the audio side (beep.c, audio_pcm.c): the next
+// block (DMR up to 20 ms and 10 for the voice coder in front of it, FM a whole one: the stream starts), a silent block for the
+// route, two blocks queued, up to 10 ms to the modem's buffer and 10 ms in it. So the core asks for the tone early, by this and one step of its own clock, and the
+// board starts it at its time (hal_audio_t.air_tone_at)
+#define S6_AIR_NEED_DMR_MS	90u
+#define S6_AIR_NEED_FM_MS	80u
+#define S6_AIR_ASK_DMR_MS	(S6_AIR_NEED_DMR_MS + 10u)
+#define S6_AIR_ASK_FM_MS	(S6_AIR_NEED_FM_MS + RADIO_POLL_MS)
+#define S6_AIR_RF_LEAD_MS	3u	// the modem reports the first burst 3.1 ms before it is on the air
+
+static bool s6_air_timed(const radio_sm_t *sm)
+{
+	return s6_air_way(sm) && board.audio->air_tone_at != NULL;
+}
+
+// The talk permit's first sound if it is asked for now
+static uint32_t s6_permit_sounds(const radio_sm_t *sm, uint32_t now_ms)
+{
+	uint32_t soonest = now_ms + (sm->view.ch.mode == RADIO_MODE_DMR ? S6_AIR_NEED_DMR_MS : S6_AIR_NEED_FM_MS);
+
+	if (!s6_air_timed(sm)) {
+		return now_ms;
+	}
+	return (int32_t)(soonest - sm->s6_permit_ms) > 0 ? soonest : sm->s6_permit_ms;
+}
+
+// In DMR and SPDR a warning that goes that way may damage bursts: none in the first second on the air, with the call's headers
+// and key blocks, also when the call starts again behind a repeater that dropped
+static bool s6_air_ready(const radio_sm_t *sm, uint32_t now_ms)
+{
+#if CONFIG_DMR
+	if (s6_air_way(sm) && sm->view.ch.mode == RADIO_MODE_DMR) {
+		return dmr_call_view()->tx_air && now_ms - dmr_call_view()->tx_air_ms >= 1000u;
+	}
+#endif
+	(void)now_ms;
+	return true;
+}
+
+static void s6_air_set(radio_sm_t *sm, uint8_t b)
+{
+	if (b != sm->s6_air) {
+		sm->s6_air = b;
+		board.audio->air_tone(b != BEEP_NONE);
+	}
+}
 #endif
 
 static void beep(radio_sm_t *sm, uint8_t b)
@@ -319,17 +378,20 @@ static void beep(radio_sm_t *sm, uint8_t b)
 		return;
 	}
 	// No tone starts while this radio transmits, on a board whose speaker samples also reach the modulator: nothing of
-	// it may go on the air. The talk permit is not held back here: the keying code plays it in its own hold, before
-	// the key-up. (The board shuts the speaker's path while it transmits as well; this is the rule where a PC test
-	// sees it.) So the TOT warning, which the UV390 plays on its speaker while it sends, is not heard on such a radio
-	if (sm->view.state == RS_TX && b != BEEP_TX_PERMIT && b != BEEP_TX_PERMIT_SHORT &&
-	    (board.caps & (sm->view.ch.mode == RADIO_MODE_DMR ? CAP_BEEP_NOT_ON_AIR : CAP_BEEP_NOT_IN_FM_TX)) != 0) {
+	// it may go on the air. The talk permit is not held back here: the keying code plays it, before the key-up or by
+	// the over's clock. (The board shuts the speaker's path while it transmits as well; this is the rule where a PC test
+	// sees it.) The time-out and the low battery warning may reach the air: they are heard where the board has a way for
+	// them (hal_audio_t.air_tone). The talk permit is heard that way too, and the board keeps it off the air
+	bool air = sm->view.state == RS_TX && s6_air_way(sm) &&
+		   (b == BEEP_TOT_WARN || b == BEEP_BATTERY_LOW || (b == BEEP_TX_PERMIT && s6_permit_on_air(sm)));
+	if (sm->view.state == RS_TX && b != BEEP_TX_PERMIT && b != BEEP_TX_PERMIT_SHORT && !s6_tones_on_air(sm) && !air) {
 		return;
 	}
 	if ((b == BEEP_CARRIER_ON || b == BEEP_CARRIER_OFF || b == BEEP_CALLER_ON || b == BEEP_CALL_END) && s6_tx_tone(sm)) {
 		sm->s6_rx_beep = b;	// it waits (UV390 applicationMain.c rxBeepsMustWait)
 		return;
 	}
+	s6_air_set(sm, air ? b : BEEP_NONE);	// no other tone ever goes that way
 	beep_set_step(b == BEEP_POWER_ON ? S6_SOUND_POWER_ON : s6_sound.volume);
 #else
 	if (radio_tone_off(sm->set.tones_off, b)) {
@@ -392,7 +454,7 @@ static void sig_local(radio_sm_t *sm, sig_event_t ev)
 #if CONFIG_S6_TONES
 	// The talk permit of an over that is up: by the over's clock (tx_timer). Before the key-up (a board that plays
 	// no tone while it sends) and for a repeater woken by a short press it plays now
-	if (ev == SIG_EV_BEGIN && sm->view.state == RS_TX && s6_tones_on_air(sm)) {
+	if (ev == SIG_EV_BEGIN && sm->view.state == RS_TX && s6_permit_on_air(sm)) {
 		sm->s6_permit_due = true;
 		sm->s6_permit_timed = false;
 		return;
@@ -2150,17 +2212,51 @@ static void save_wake(radio_sm_t *sm);
 #if CONFIG_S6_TONES
 static s6_mic_hold_t *s6_mic_now;	// this radio's hold, for the audio side (dmr_mic_gate)
 
+#if CONFIG_DMR || CONFIG_SIG_TONES
+static bool permit_busy(void);
+#endif
+
+// PTT is let go, or the over has ended, while the talk permit sounds: nobody waits for the rest of it. Pressed again in the same
+// over it comes anew (s6_permit_again)
+static void s6_permit_cut(radio_sm_t *sm)
+{
+	if (sm->s6_air == BEEP_TX_PERMIT && permit_busy()) {	// its last blocks too
+		beep_stop();
+		s6_air_set(sm, BEEP_NONE);
+		sm->s6_mic.waiting = true;
+	}
+}
+
+// PTT pressed again and the over goes on (the tail, the SPDR hold): a talk permit that has not sounded whole still comes
+static void s6_permit_again(radio_sm_t *sm)
+{
+	if (sm->s6_mic.waiting && s6_permit_on_air(sm) && sig_local_on(sm, SIG_EV_BEGIN)) {
+		sm->s6_permit_due = true;
+	}
+}
+
 // The FM microphone as the hold has it. DMR and SPDR: the samples before the voice coder (dmr_mic_gate)
 static void s6_mic_poll(radio_sm_t *sm, uint32_t now_ms)
 {
 	bool tx = sm->view.state == RS_TX, off;
 
+	if (!tx) {
+		s6_permit_cut(sm);
+	}
 	if (tx && s6_tones_on_air(sm)) {
 		s6_mic_hold_tone(&sm->s6_mic, now_ms, beep_busy(), false);
 		s6_mic_hold_ptt(&sm->s6_mic, sm->ptt);
 	}
-	off = tx && sm->view.ch.mode == RADIO_MODE_FM && s6_tones_on_air(sm) && !sm->host_audio && !sm->view.tone_burst &&
-	      s6_mic_hold_silent(&sm->s6_mic, now_ms);
+	if (sm->s6_air != BEEP_NONE && (!tx || !permit_busy())) {
+		s6_air_set(sm, BEEP_NONE);
+	}
+	if (tx && s6_air_way(sm)) {	// the voice goes on behind the low battery warning
+		s6_mic_hold_tone(&sm->s6_mic, now_ms, sm->s6_air == BEEP_TOT_WARN, false);
+	}
+	// The 1750 Hz tone: silent as long as it is sent, then as the hold has it
+	off = tx && sm->view.ch.mode == RADIO_MODE_FM && !sm->host_audio &&
+	      (sm->view.tone_burst ||
+	       ((s6_tones_on_air(sm) || s6_air_way(sm)) && (sm->s6_permit_due || s6_mic_hold_silent(&sm->s6_mic, now_ms))));
 	if (off != sm->s6_mic_off && board.radio->tx_mic != NULL) {
 		sm->s6_mic_off = off;
 		board.radio->tx_mic(!off);
@@ -2174,10 +2270,11 @@ static void s6_key_up(radio_sm_t *sm, uint32_t now_ms)
 	beep_stop();
 	sm->s6_rx_beep = BEEP_NONE;
 	s6_mic_now = &sm->s6_mic;
-	bool comes = s6_tones_on_air(sm) && sig_local_on(sm, SIG_EV_BEGIN);
+	bool comes = s6_permit_on_air(sm) && sig_local_on(sm, SIG_EV_BEGIN);
 	uint32_t open = 0;
 
-	sm->s6_permit_start = s6_permit_start_ms(sm->s6_permit_delay_ms);
+	sm->s6_permit_start = sm->view.ch.mode == RADIO_MODE_DMR ? s6_permit_start_bursts_ms(sm->s6_permit_delay_ms) :
+								  s6_permit_start_ms(sm->s6_permit_delay_ms);
 #if CONFIG_SPDR
 	if (radio_spdr_channel(&sm->view.ch)) {
 		uint8_t lead = comes ? s6_permit_lead(sm->s6_permit_delay_ms) : 0;
@@ -2189,10 +2286,14 @@ static void s6_key_up(radio_sm_t *sm, uint32_t now_ms)
 	}
 #endif
 	if (comes) {
-		open = sm->s6_permit_start + S6_PERMIT_TONE_MS + S6_PERMIT_GAP_MS;
+		open = sm->s6_permit_start + S6_PERMIT_TONE_MS + S6_PERMIT_GAP_MS +
+		       (sm->view.ch.mode == RADIO_MODE_DMR && s6_air_timed(sm) ? S6_AIR_RF_LEAD_MS : 0);
 	}
 	sm->s6_permit_timed = false;
 	s6_mic_hold_start(&sm->s6_mic, now_ms, comes, sm->s6_permit_start, open);
+	if (s6_air_way(sm)) {
+		sm->s6_mic.sounding = false;	// an over that ended in its warning: no silence of that in this one
+	}
 }
 #endif
 
@@ -2207,24 +2308,39 @@ static void tx_timer(radio_sm_t *sm, uint32_t now_ms)
 #if CONFIG_S6_TONES
 	// The talk permit and the microphone count from the over's first burst on the air (FM: the carrier)
 	if (!sm->s6_permit_timed) {
-		uint32_t up = now_ms;
+		uint32_t up = sm->tx_start_ms, lead = 0;	// FM: the carrier came up then, up to a poll ago
 		bool is_up = true;
 
 #if CONFIG_DMR
 		if (sm->view.ch.mode == RADIO_MODE_DMR) {
 			is_up = dmr_call_view()->tx_air;
 			up = dmr_call_view()->tx_air_ms;
+			lead = s6_air_timed(sm) ? S6_AIR_RF_LEAD_MS : 0;	// in the hold: s6_key_up
 		}
 #endif
 		if (is_up) {
 			sm->s6_permit_timed = true;
-			sm->s6_permit_ms = up + sm->s6_permit_start;
+			sm->s6_permit_ms = up + lead + sm->s6_permit_start;
 			s6_mic_hold_up(&sm->s6_mic, up);
 		}
 	}
+	if (sm->s6_permit_due && !sm->ptt) {
+		sm->s6_permit_due = false;	// let go: nobody waits for it
+	}
 	if (sm->s6_permit_due && sm->s6_permit_timed) {
-		if ((int32_t)(now_ms - sm->s6_permit_ms) >= 0 && !beep_busy()) {
+		// Not into the 1750 Hz tone, whose side button may be held: it comes after it
+		uint32_t ask = !s6_air_timed(sm) ? 0 : sm->view.ch.mode == RADIO_MODE_DMR ? S6_AIR_ASK_DMR_MS : S6_AIR_ASK_FM_MS;
+
+		if ((int32_t)(now_ms + ask - sm->s6_permit_ms) >= 0 && !(s6_air_timed(sm) ? permit_busy() : beep_busy()) && !sm->view.tone_burst) {
+			uint32_t sounds = s6_permit_sounds(sm, now_ms);
+
 			sm->s6_permit_due = false;
+			s6_mic_hold_late(&sm->s6_mic, sounds);
+			if (s6_air_timed(sm)) {
+				int32_t in_ms = (int32_t)(sounds - hal_millis());	// not now_ms: this poll may have taken a while
+
+				board.audio->air_tone_at(in_ms > 0 ? (uint32_t)in_ms : 0);
+			}
 			beep(sm, BEEP_TX_PERMIT);
 			s6_mic_hold_tone(&sm->s6_mic, now_ms, true, true);	// before its first block
 		}
@@ -2232,7 +2348,7 @@ static void tx_timer(radio_sm_t *sm, uint32_t now_ms)
 	if (elapsed < 1000u) {
 		sm->tot_beeps = 0;
 	}
-	if (s6_sound_tot_due(&s6_sound, sm->view.tot_s * 1000u, elapsed, &sm->tot_beeps)) {
+	if (s6_air_ready(sm, now_ms) && s6_sound_tot_due(&s6_sound, sm->view.tot_s * 1000u, elapsed, &sm->tot_beeps)) {
 		beep(sm, BEEP_TOT_WARN);
 	}
 	s6_mic_poll(sm, now_ms);
@@ -2451,6 +2567,11 @@ static void permit_play(radio_sm_t *sm, uint8_t b)
 // Whether the talk permit sounds before keying on this channel: the board can't play it on air, and it is on
 static bool permit_before_key(const radio_sm_t *sm)
 {
+#if CONFIG_S6_TONES
+	if (s6_permit_on_air(sm)) {
+		return false;		// by the over's clock (tx_timer)
+	}
+#endif
 	return CONFIG_BEEP && (board.caps & CAP_BEEP_NOT_ON_AIR) != 0 && permit_local(sm) && !sm->view.ch.no_beep;
 }
 
@@ -3362,6 +3483,9 @@ static void dmr_follow(radio_sm_t *sm, uint32_t now_ms)
 	// ends (neither on no-beep channels). A board whose beeps can't sound on air plays a short permit before keying
 	// instead, in the stack's hold (permit_seq)
 	bool early = (board.caps & CAP_BEEP_NOT_ON_AIR) != 0;
+#if CONFIG_S6_TONES
+	early = early && !s6_permit_on_air(sm);
+#endif
 	uint8_t permit = early ? BEEP_TX_PERMIT_SHORT : BEEP_TX_PERMIT;
 	if (cv->wake_admits != sm->dmr_wake_admits) {
 		sm->dmr_wake_admits = cv->wake_admits;
@@ -7895,6 +8019,18 @@ static inline void dtmf_cancel(radio_sm_t *sm, uint32_t now_ms) { (void)sm; (voi
 
 #if CONFIG_SUBTONE
 static void tail_cancel(radio_sm_t *sm);
+
+// The transmission ends now. S6: tx_off ends the tail too, and tail_cancel here would open the microphone again for the time
+// the power goes down (silent at once)
+static void tail_off(radio_sm_t *sm)
+{
+#if CONFIG_S6_TONES
+	sm->tail_ms = 0;
+	sm->view.tx_released = false;
+#else
+	tail_cancel(sm);	// while keyed: the board gives the microphone back
+#endif
+}
 #endif
 
 // Back to receive after an FM transmission (PTT released, roger beep done, burst released)
@@ -7911,7 +8047,7 @@ static void fm_tx_end(radio_sm_t *sm, bool keyed, uint32_t now_ms)
 #endif
 	if (sm->view.state == RS_TX && !keyed) {
 #if CONFIG_SUBTONE
-		tail_cancel(sm);	// while keyed: the board gives the microphone back
+		tail_off(sm);
 #endif
 		board.radio->tx_off();	// ends a sub-audio tail too
 	}
@@ -7974,7 +8110,7 @@ static void tail_cancel(radio_sm_t *sm)
 static void tail_poll(radio_sm_t *sm, uint32_t now_ms)
 {
 	if (now_ms - sm->tail_ms >= RADIO_SUBTONE_TAIL_MS) {
-		tail_cancel(sm);
+		tail_off(sm);
 		fm_tx_end(sm, false, now_ms);
 	}
 }
@@ -8183,6 +8319,11 @@ static bool fm_start_before_key(const radio_sm_t *sm)
 	if ((board.caps & CAP_BEEP_NOT_IN_FM_TX) == 0 || sm->host_audio || !sig_local_on(sm, SIG_EV_BEGIN)) {
 		return false;
 	}
+#if CONFIG_S6_TONES
+	if (s6_permit_on_air(sm)) {
+		return false;		// by the over's clock (tx_timer)
+	}
+#endif
 #if CONFIG_FM_TX_TONES
 	if (board.radio->tx_tone != NULL && lead_side(sm)) {
 		return false;
@@ -8620,6 +8761,9 @@ static void ptt_down(radio_sm_t *sm, uint32_t now_ms)
 	// key-up, no tone, nothing checked again
 	if (sm->dmr_running && sm->view.state == RS_TX && dmr_call_view()->tx_hold) {
 		sm->ptt = true;
+#if CONFIG_S6_TONES
+		s6_permit_again(sm);
+#endif
 		activity(sm, now_ms);
 		dmr_call_ptt(true);
 		dmr_call_poll(now_ms);
@@ -8649,13 +8793,20 @@ static void ptt_down(radio_sm_t *sm, uint32_t now_ms)
 	if (sm->roger_ms != 0 && sm->view.state == RS_TX) {
 		roger_cancel(sm);	// pressed again during the roger beep: the transmission goes on
 		sm->ptt = true;
+#if CONFIG_S6_TONES
+		s6_permit_again(sm);
+#endif
 		return;
 	}
 #endif
 #if CONFIG_SUBTONE
 	if (sm->tail_ms != 0 && sm->view.state == RS_TX) {
-		tail_cancel(sm);	// pressed again during the tail: the transmission goes on
-		sm->ptt = true;
+		sm->ptt = true;		// pressed again during the tail: the transmission goes on
+#if CONFIG_S6_TONES
+		s6_permit_again(sm);
+		s6_mic_poll(sm, now_ms);	// first: the tail's end opens the microphone if nothing else keeps it shut
+#endif
+		tail_cancel(sm);
 		return;
 	}
 	sm->tail_ms = 0;	// a transmission that ended some other way (tx_off() ended its tail)
@@ -8864,6 +9015,9 @@ static void ptt_release(radio_sm_t *sm, bool roger, uint32_t now_ms)
 	sm->satellite_arm_end_ms = 0u;
 #endif
 	sm->ptt = false;
+#if CONFIG_S6_TONES
+	s6_permit_cut(sm);
+#endif
 	activity(sm, now_ms);
 #if CONFIG_SIG_TONES
 	if (sm->fm_pre_ms != 0) {
@@ -10364,6 +10518,11 @@ static bool dmr_mic_gate(void)
 	if (s6_mic_now != NULL && s6_mic_hold_silent(s6_mic_now, hal_millis())) {
 		return true;
 	}
+	// The call's first burst is not on the air yet, or the call starts again behind a repeater that dropped: the voice coder runs
+	// already and its frames would go out in front of the talk permit
+	if (s6_mic_now != NULL && s6_mic_now->timed && !dmr_call_view()->tx_air) {
+		return true;
+	}
 #endif
 #if CONFIG_NET_USRP
 	if (audio_mux_host_mic()) {
@@ -10589,7 +10748,19 @@ static void tone_burst(radio_sm_t *sm, bool on, uint32_t max_ms, uint32_t now_ms
 		}
 		roger_cancel(sm);
 		dtmf_cancel(sm, now_ms);
+#if CONFIG_S6_TONES
+		s6_permit_cut(sm);	// the board opens the RF chip's input for this tone: the talk permit would be sent with it, so it comes after
+		s6_permit_again(sm);
+		sm->view.tone_burst = true;
+		s6_mic_poll(sm, now_ms);	// the microphone off before the tone
+		if (!tx_tone(RADIO_BURST_HZ)) {
+			sm->view.tone_burst = false;
+			s6_mic_poll(sm, now_ms);
+		}
+		if (sm->view.tone_burst) {
+#else
 		if (tx_tone(RADIO_BURST_HZ)) {
+#endif
 			sm->view.tone_burst = true;
 			sm->burst_end_ms = max_ms != 0 ? (now_ms + max_ms) | 1u : 0;	// | 1: never 0, "no limit"
 			changed(sm);
@@ -10606,6 +10777,9 @@ static void tone_burst(radio_sm_t *sm, bool on, uint32_t max_ms, uint32_t now_ms
 	if (sm->view.tone_burst) {
 		tx_tone(0);
 		sm->view.tone_burst = false;
+#if CONFIG_S6_TONES
+		s6_mic_poll(sm, now_ms);	// after the tone, and only if nothing else keeps it shut
+#endif
 		changed(sm);
 	}
 	if (sm->burst_keyed) {
@@ -11991,10 +12165,9 @@ static void s6_battery_poll(radio_sm_t *sm, uint32_t now_ms, bool tx)
 	sm->view.s6_batt_cal = sm->s6_batt_cal;
 
 #if CONFIG_BEEP
-	// Due while the radio sends: at once, behind the voice, but not where a tone would reach the air:
-	// there it stays due until after the transmission
-	bool held = sm->view.state == RS_TX &&
-		    (board.caps & (sm->view.ch.mode == RADIO_MODE_DMR ? CAP_BEEP_NOT_ON_AIR : CAP_BEEP_NOT_IN_FM_TX)) != 0;
+	// Due while the radio sends: at once, behind the voice. On a board with no way for it (s6_air_way) it
+	// stays due until after the transmission
+	bool held = sm->view.state == RS_TX && ((!s6_tones_on_air(sm) && !s6_air_way(sm)) || !s6_air_ready(sm, now_ms));
 	// When no other tone plays (the UV390 waits for its melody to end); a tone that does not end holds it 3 s at most
 	if (due && !held && (!beep_busy() || ++sm->s6_lowbat_waits > 3u)) {
 		sm->s6_lowbat_waits = 0;
@@ -12777,7 +12950,7 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
 			}
 #endif
 #if CONFIG_SUBTONE
-			tail_cancel(sm);
+			tail_off(sm);
 #endif
 			board.radio->tx_off();
 			deny(sm, TXDENY_TIMEOUT);	// until PTT is released

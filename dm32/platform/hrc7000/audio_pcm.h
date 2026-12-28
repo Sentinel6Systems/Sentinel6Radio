@@ -41,6 +41,12 @@ void hrc_audio_pcm_tx_gate(void);
 bool hrc_audio_pcm_spk_pending(void);
 // The gate is closed: speaker audio queued now is dropped when it opens (hal_audio_t.speaker_blocked)
 bool hrc_audio_pcm_speaker_blocked(void);
+// S6: a tone in a transmission (hal_audio_t.air_tone). While on, the speaker queue goes to the CPU-fed speaker buffer
+// (AUDIO_CONTROL b5) whenever ring play is off: on the DM32 that way is heard while it sends, in FM and in DMR.
+// Not in HRC_AUDIO_PCM_OPS: only a board with that way names it. Interrupts on or off
+void hrc_audio_pcm_air_tone(bool on);
+// Its start (hal_audio_t.air_tone_at); until the way is shut again
+void hrc_audio_pcm_air_at(uint32_t in_ms);
 // The gate's counters, for the DMR glue's "pg" diagnostics line: closings, those that found a beep still sounding (its
 // tail cut, never sent), checks that found ring play on while closed (never). Reset with the DMR counters
 void hrc_audio_pcm_gate_stats(uint32_t *closings, uint32_t *late, uint32_t *ring_on);

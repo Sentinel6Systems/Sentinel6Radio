@@ -73,6 +73,12 @@ typedef struct {
 	// A sound that must be heard whole waits until this is false. NULL: never. Set only where the path drops all
 	// speaker audio for the whole of a DMR transmission: the DMR mic gate lifts on such a board (radio_sm.c)
 	bool (*speaker_blocked)(void);
+	// Optional, S6: while on, what is routed to the speaker is heard in a transmission too, and may reach the air: the time-out
+	// and the low battery warning may; the talk permit must not. NULL: the board has no such way
+	void (*air_tone)(bool on);
+	// Optional, S6, with air_tone: the tone asked for next starts to sound in_ms from now, not before (the caller asks early
+	// enough: radio_sm.c S6_AIR_ASK_*).
+	void (*air_tone_at)(uint32_t in_ms);
 	// Optional: a second output to the speaker for while the stream's can't be heard. NULL: none
 	const hal_spk_aux_t *spk_aux;
 	// Optional: the stream's timing (debug link view audio.*). NULL: not counted

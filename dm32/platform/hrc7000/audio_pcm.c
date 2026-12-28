@@ -45,7 +45,7 @@
 #define AUDIO_TASK_PRIORITY	5	// above the radio task: a late block is an audible gap
 #define AUDIO_TASK_STACK	1536	// words: the vocoder in the callback
 #define HALF			C7_PCM_SAMPLES	// 80
-#define SPK_BLOCKS		4	// two primed blocks, a third for decode jitter, one reserved for the producer
+#define SPK_BLOCKS		6	// two primed blocks, a third for decode jitter, two more for a tone that waits for its time, one reserved for the producer
 #define SPK_PRIME_BLOCKS	2	// queued before the first push after the queue was emptied (spk_drop)
 #define SPK_POLL_US		2000u
 
@@ -83,6 +83,9 @@ static uint32_t fifo_ready_at, fifo_poll_at;	// timer context: earliest write, n
 static volatile bool tx_gated;		// the DMR engine transmits: no ring play, no pushes
 static bool ring_want;			// the board's ring play (hrc_audio_pcm_ring), applied when not gated
 static bool ring_tones;			// APRS AFSK's tones play (hrc_audio_pcm_ring_tones): ring play on whatever ring_want
+static volatile bool air_want, air_on;	// S6: a warning's tone while it sends (hrc_audio_pcm_air_tone); it goes that way now
+static volatile bool air_timed;		// it waits for air_start
+static volatile uint32_t air_start;	// hrc_micros(): its first sample is heard
 static uint32_t gate_at;		// hrc_micros() at the last close
 // Gate closings; of those, with loud audio still queued or playing; checks that found ring play on while gated
 static volatile uint32_t gates, loud_at_gate, ring_on_air;
@@ -96,6 +99,7 @@ static volatile uint8_t meter_idle;	// halves since the last mic_level() call
 #endif
 
 static volatile int16_t *const pcm_mic = (volatile int16_t *)C7_PCM_MIC_ADDR;
+static volatile int16_t *const pcm_spk = (volatile int16_t *)C7_PCM_SPK_ADDR;
 
 static void isr_pcm_wr(void)
 {
@@ -135,13 +139,55 @@ static void isr_pcm_wr(void)
 	}
 }
 
+// The samples written now are heard this much later: the modem plays the ones before them first. Taken from the way the
+// buffer works
+#define AIR_OUT_US		10000u
+#define SAMPLE_US		125u
+// S6, the tone while it sends: the modem took the speaker buffer's 80 samples (every 10 ms); the next ones, silence when
+// the queue has none. Two blocks are queued before the first, as for the FIFO
+static void isr_pcm_rd(void)
+{
+	hrc7000_wr(modem, C7_INTERP_CLEAR, C7_INT_PCM_RD);
+	uint32_t at = hrc_micros() + AIR_OUT_US, wait = 0;	// samples of silence before the tone's time
+	if (air_on && air_timed) {
+		while (spk_tail != spk_head && !spk_loud[spk_tail]) {	// a silent block for the route: not part of the tone
+			spk_tail = (uint8_t)((spk_tail + 1u) % SPK_BLOCKS);
+			spk_pos = 0;
+		}
+		int32_t left = (int32_t)(air_start - at);
+		wait = left <= 0 ? 0 : (uint32_t)left >= HALF * SAMPLE_US ? HALF : ((uint32_t)left + SAMPLE_US - 1u) / SAMPLE_US;
+	}
+	if (air_on && (uint8_t)((spk_head + SPK_BLOCKS - spk_tail) % SPK_BLOCKS) >= SPK_PRIME_BLOCKS) {
+		spk_primed = true;
+	}
+	if (!air_on || !spk_primed) {
+		wait = HALF;
+	}
+	for (uint32_t i = 0; i < HALF; i++) {
+		if (i < wait || spk_tail == spk_head) {
+			pcm_spk[i] = 0;
+			continue;
+		}
+		air_timed = false;	// it has begun
+		pcm_spk[i] = spk_q[spk_tail][spk_pos];
+		if (spk_loud[spk_tail]) {
+			loud_pushed = at - AIR_OUT_US;
+			loud_recent = true;
+		}
+		if (++spk_pos >= AUDIO_BLOCK_SAMPLES) {
+			spk_pos = 0;
+			spk_tail = (uint8_t)((spk_tail + 1u) % SPK_BLOCKS);
+		}
+	}
+}
+
 static void gate_check(void);
 
 // Timer context: a space check and its deferred write are separate interrupts. The audio task may be decoding for
 // longer than the FIFO's 8 ms capacity, but neither phase waits with all other interrupts masked.
 static uint32_t fifo_feed(void)
 {
-	if (!spk_routed || fifo_held || tx_gated) {
+	if (!spk_routed || fifo_held || tx_gated || air_on) {
 		fifo_settling = false;
 		return SPK_POLL_US;
 	}
@@ -325,7 +371,48 @@ static void spk_drop(void)
 static void ring_apply(void)
 {
 	bool on = (ring_want || ring_tones) && !tx_gated;
+	// S6: never both ways at once, so the one that shuts goes first. On a change the queue starts afresh: the two take it in
+	// pieces of their own size
+	bool air = air_want && spk_routed && running && !on, change = air != air_on;
+	if (change && !air) {
+		hrc_irq_enable(IRQ_PCM_RD, false);
+		hrc7000_audio_bits(modem, 0, C7_AUDIO_PCM_SPK);
+	}
 	hrc7000_audio_bits(modem, on ? C7_AUDIO_RING_PLAY : 0, on ? 0 : C7_AUDIO_RING_PLAY);
+	if (!change) {
+		return;
+	}
+	spk_drop();
+	air_on = air;
+	for (uint32_t i = 0; i < HALF; i++) {
+		pcm_spk[i] = 0;		// before the first tone, and nothing of it left after the last
+	}
+	if (air) {
+		hrc7000_wr(modem, C7_INTERP_CLEAR, C7_INT_PCM_RD);
+		hrc_irq_enable(IRQ_PCM_RD, true);
+		hrc7000_audio_bits(modem, C7_AUDIO_PCM_SPK, 0);
+	}
+}
+
+void hrc_audio_pcm_air_tone(bool on)
+{
+	uint32_t s = hrc_irq_save();
+	air_want = on;
+	if (!on) {
+		air_timed = false;
+	}
+	if (modem != NULL) {
+		ring_apply();
+	}
+	hrc_irq_restore(s);
+}
+
+void hrc_audio_pcm_air_at(uint32_t in_ms)
+{
+	uint32_t s = hrc_irq_save();
+	air_start = hrc_micros() + in_ms * 1000u;
+	air_timed = true;
+	hrc_irq_restore(s);
 }
 
 // The board's ring play changes (a beep, APRS AFSK): the gate may be due to open first. The audio task, which opens it
@@ -442,6 +529,7 @@ static void isr_register(void)
 	if (!isr_registered) {
 		hrc_irq_register(IRQ_PCM_WR, isr_pcm_wr);
 		hrc_irq_register(IRQ_TIMER6, fifo_tick);
+		hrc_irq_register(IRQ_PCM_RD, isr_pcm_rd);
 		hrc_irq_enable(IRQ_TIMER6, true);
 		isr_registered = true;
 	}
@@ -475,6 +563,7 @@ bool hrc_audio_pcm_start(audio_block_cb_t cb, void *ctx)
 	hrc_irq_enable(IRQ_PCM_WR, true);
 	hrc7000_audio_bits(modem, C7_AUDIO_PCM_MIC, 0);	// under the lock set at attach
 	hrc_timer_oneshot(TIMER_PCM, SPK_POLL_US);
+	ring_apply();		// a tone while it sends: the way opens with the stream
 	hrc_irq_restore(irq);
 	return true;
 }
@@ -501,6 +590,7 @@ void hrc_audio_pcm_stop(void)
 		hrc_irq_enable(IRQ_PCM_WR, false);
 	}
 	mic_ready = -1;
+	ring_apply();		// S6: running is false: the tone's way while it sends is shut
 	speech_wipe(!keep);
 	hrc_irq_restore(s);
 }
@@ -518,6 +608,13 @@ void hrc_audio_pcm_speaker(bool on)
 	hrc_irq_restore(irq);
 	if (speaker_pcm_cb != NULL) {
 		speaker_pcm_cb(on);
+	}
+	if (air_want || air_on) {
+		irq = hrc_irq_save();
+		if (modem != NULL) {
+			ring_apply();
+		}
+		hrc_irq_restore(irq);
 	}
 	gate_check();
 }

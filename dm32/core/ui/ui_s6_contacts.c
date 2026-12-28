@@ -142,7 +142,7 @@ bool ui_s6_contacts_key(const radio_view_t *v, const input_event_t *ev)
 		ui_s6_menu_leave(v);
 		return true;
 	}
-	if (quick && ev->with != 0 && a >= ACT_DIGIT_0 && a <= ACT_DIGIT_9 && count != 0) {	// on a Quick Key
+	if (quick && ev->with == INPUT_WITH_SIDE_2 && a >= ACT_DIGIT_0 && a <= ACT_DIGIT_9 && count != 0) {	// on a Quick Key
 		if (!ui_s6_quick_key(ev, 0, number[row_at(focus)]))
 			(void)ui_s6_quick_held(ev);
 		return true;

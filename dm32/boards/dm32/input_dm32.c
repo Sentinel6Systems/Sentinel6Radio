@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // DM-32UV keypad, side keys, PTT and encoder (docs/spec/hardware-dm32.md 6.1-6.3).
 // The keypad rows are LCD DB0-DB4: a scan takes them back from the LCD controller under the LCD bus lock. SK1 / SK2
-// pull columns 3 / 4 low with no row driven (keymatrix.h).
+// pull columns 3 / 4 low with no row driven (keymatrix.h); the keys of a column held like that are read from the rows (S6).
 #include "dm32.h"
 #include <pins.h>
 #include "platform.h"
@@ -13,6 +13,9 @@
 
 #define DIPLEX2_DB0_DB6_GPIO	(0x7Fu << 9)	// IO_DIPLEX2 bits 9-15: DB0-DB6 as GPIOs
 #define N			KEYMATRIX_NONE
+#define ROWS_BITS		(((1u << KEY_ROWS) - 1u) << (PIN_KEY_ROW0 & 31u))	// the five rows in GPIO C
+// Released, a row keeps its high level (its pull is off, IOMGR_REN1) unless a key ties it to the held column
+#define ROWS_READ_US		3u
 
 // [row][column 1..4] (6.1); a board on these sources with its keys elsewhere on the same matrix gives BOARD_KEY_MAP
 static const uint8_t map[KEY_ROWS * KEY_COLS] =
@@ -28,13 +31,16 @@ static const uint8_t map[KEY_ROWS * KEY_COLS] =
 };
 #endif
 #ifdef PIN_SK1
+#define SIDE_COLS 0u
 static const uint8_t direct[KEY_COLS] = { N, N, N, N };	// the side keys have their own pins (scan())
 #else
+#define SIDE_COLS ((1u << 2) | (1u << 3))
 static const uint8_t direct[KEY_COLS] = { N, N, KEY_SK1, KEY_SK2 };
 #endif
 static const keymatrix_t matrix = { .rows = KEY_ROWS, .cols = KEY_COLS, .map = map, .direct = direct };
 
 static uint32_t last_raw, stable;
+static enum { ROWS_NOT_TRIED, ROWS_HOLD, ROWS_FALL } rows_state;	// S6: do released rows keep their level on this radio
 static shared_ptt_t ptt_gate;	// the PTT pin is also the cable's serial line (6.2)
 
 // Encoder (6.3): both lines on both edges into the table decoder, two steps per detent resting where A == B (as on
@@ -54,9 +60,23 @@ static uint8_t read_columns_low(void)
 	return low;
 }
 
+// S6: the rows that are low when nothing drives them, and the columns low at that moment. The rows are high before it and are
+// driven high again after it; no column is ever driven. Interrupts off: a released row holds its level only for a short time
+static uint8_t read_rows_low(uint8_t *col_low)
+{
+	uint32_t s = hrc_irq_save();
+	REG32(GPIOC_BASE + GPIO_DDR) &= ~ROWS_BITS;
+	hal_delay_us(ROWS_READ_US);
+	uint32_t level = REG32(GPIOC_BASE + GPIO_EXT);
+	*col_low = read_columns_low();
+	REG32(GPIOC_BASE + GPIO_DDR) |= ROWS_BITS;
+	hrc_irq_restore(s);
+	return (uint8_t)((~level & ROWS_BITS) >> (PIN_KEY_ROW0 & 31u));
+}
+
 static uint32_t scan_matrix(void)
 {
-	uint8_t row_low[KEY_ROWS];
+	uint8_t row_low[KEY_ROWS], rows_low = 0, col_low = 0;
 	dm32_lcdbus_lock();
 	uint32_t s = hrc_irq_save();
 	uint32_t saved = IO_DIPLEX2;
@@ -67,17 +87,30 @@ static uint32_t scan_matrix(void)
 	}
 	hal_delay_us(5);
 	uint8_t idle_low = read_columns_low();
+	if (rows_state == ROWS_HOLD && (idle_low & SIDE_COLS)) {
+		rows_low = read_rows_low(&col_low);
+		hal_delay_us(5);
+	}
 	for (uint8_t r = 0; r < KEY_ROWS; r++) {
 		hrc_pin_write((uint8_t)(PIN_KEY_ROW0 + r), false);
 		hal_delay_us(5);
 		row_low[r] = read_columns_low();
 		hrc_pin_write((uint8_t)(PIN_KEY_ROW0 + r), true);
 	}
+	// Once, with no side button down: a row that falls by itself would look like a key later, so the rows are not read then
+	if (SIDE_COLS != 0 && rows_state == ROWS_NOT_TRIED && idle_low == 0) {
+		hal_delay_us(5);
+		uint8_t fell = read_rows_low(&col_low);
+		if (col_low == 0) {
+			rows_state = fell == 0 ? ROWS_HOLD : ROWS_FALL;
+		}
+		col_low = 0;
+	}
 	s = hrc_irq_save();
 	IO_DIPLEX2 = saved;
 	hrc_irq_restore(s);
 	dm32_lcdbus_unlock();
-	return keymatrix_decode(&matrix, idle_low, row_low);
+	return keymatrix_held(&matrix, idle_low, row_low, col_low, rows_low, stable & ~(1u << KEY_PTT));
 }
 
 // GPIO B bank interrupt: only the encoder's two lines have their interrupts on. Acked before the lines are read, so

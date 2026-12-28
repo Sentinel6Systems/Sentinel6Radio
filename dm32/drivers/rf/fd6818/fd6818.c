@@ -315,6 +315,29 @@ void fd6818_tx_audio(fd6818_t *dev, bool on)
 	fd6818_write(dev, FD6818_REG_TX_AUDIO, on ? TX_AUDIO_ON : TX_AUDIO_MUTED);
 }
 
+void fd6818_tx_mic(fd6818_t *dev, bool on)
+{
+	if (dev->state != FD6818_STATE_TX && dev->state != FD6818_STATE_TX_NO_MIC) {
+		return;		// the state write would key the transmitter
+	}
+	if (!on) {
+		fd6818_tx_audio(dev, false);
+	}
+	fd6818_write(dev, FD6818_REG_STATE, on ? FD6818_STATE_TX : FD6818_STATE_TX_NO_MIC);
+	if (on) {
+		fd6818_tx_audio(dev, true);
+	}
+}
+
+void fd6818_fm_tx_state(fd6818_t *dev, bool mic)
+{
+	if (!mic) {
+		fd6818_tx_audio(dev, false);	// before the TX word opens the input
+	}
+	fd6818_set_state(dev, FD6818_STATE_TX);
+	fd6818_tx_mic(dev, mic);
+}
+
 void fd6818_set_tx_ctcss(fd6818_t *dev, uint16_t hz_x10)
 {
 	if (hz_x10 == 0) {
