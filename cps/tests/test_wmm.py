@@ -80,6 +80,13 @@ def zipped(files):
 
 class Files(unittest.TestCase):
     def test_the_built_in_model(self):
+        # the built in files are noaas
+        import hashlib
+        self.assertEqual(hashlib.sha256((wmm.BUILT_IN / "WMM2025.COF").read_bytes()).hexdigest(),
+                         "dfa8597825af4e0b87ff4198a5b4fb661b3c49f4cd090cd0164e0259b075582f")
+        self.assertEqual(hashlib.sha256((wmm.BUILT_IN / "WMM2025_TEST_VALUES.txt").read_bytes()).hexdigest(),
+                         "ae289c94e2200e4deeae2dfdedf543a8a0e93096512b30d6a754199731f570d0")
+        # the built in model
         model = wmm.built_in()
         self.assertEqual((model.name, model.epoch, len(model.rows)), ("WMM2025", 2025.0, 90))
         self.assertEqual(model.rows[0], (-29351.8, 0.0, 12.0, 0.0))
@@ -87,21 +94,12 @@ class Files(unittest.TestCase):
         self.assertFalse(model.expired(datetime.date(2029, 12, 31)))
         self.assertTrue(model.expired(datetime.date(2030, 1, 1)))
         self.assertEqual(len(model.tests), 12)
-
-    def test_the_built_in_files_are_noaas(self):
-        import hashlib
-        self.assertEqual(hashlib.sha256((wmm.BUILT_IN / "WMM2025.COF").read_bytes()).hexdigest(),
-                         "dfa8597825af4e0b87ff4198a5b4fb661b3c49f4cd090cd0164e0259b075582f")
-        self.assertEqual(hashlib.sha256((wmm.BUILT_IN / "WMM2025_TEST_VALUES.txt").read_bytes()).hexdigest(),
-                         "ae289c94e2200e4deeae2dfdedf543a8a0e93096512b30d6a754199731f570d0")
-
-    def test_the_calculation_agrees_with_every_noaa_test_value(self):
+        # the calculation agrees with every noaa test value
         model = wmm.built_in()
         self.assertTrue(wmm.agrees(model))
         for t in model.tests:
             self.assertAlmostEqual(wmm.declination(model, t.year, t.lat, t.lon, t.height), t.decl, delta=0.006)
-
-    def test_a_wrong_calculation_does_not_agree(self):
+        # a wrong calculation does not agree
         model = wmm.built_in()
         model.rows = [model.rows[0]] + [(g * 1.001, h, gd, hd) for g, h, gd, hd in model.rows[1:]]
         self.assertFalse(wmm.agrees(model))
@@ -118,6 +116,7 @@ class Files(unittest.TestCase):
 
 class Sector(unittest.TestCase):
     def test_the_layout_of_the_firmware(self):
+        # the layout of the firmware
         model = wmm.built_in()
         s = wmm.sector(model, 7)
         self.assertEqual(len(s), 4096)
@@ -133,9 +132,8 @@ class Sector(unittest.TestCase):
         self.assertEqual([(p[0], p[1], p[2], p[3]) for p in points],
                          [(2025.0, 80.0, 0.0, 0.0), (2027.5, 0.0, 120.0, 0.0), (2027.5, -80.0, 240.0, 0.0)])
         self.assertEqual([p[4] for p in points], [128, -24, 6849])
-
-    def test_the_radio_s_check_passes_with_float_coefficients(self):
-        """The radio keeps float32 numbers: its own declination at the 3 test points stays within 0.05 degrees."""
+        # the radio s check passes with float coefficients
+        # The radio keeps float32 numbers: its own declination at the 3 test points stays within 0.05 degrees.
         s = wmm.sector(wmm.built_in(), 1)
         rows = [struct.unpack_from("<4f", s, 64 + 16 * i) for i in range(90)]
         radio = wmm.Model("WMM2025", 2025.0, rows)
@@ -163,16 +161,15 @@ class Plan(unittest.TestCase):
         name, cof, tests = later_model()
         self.later = wmm.with_tests(wmm.parse_cof(cof), tests)
 
-    def test_a_radio_with_no_model(self):
+    def test_what_the_radio_has_already(self):
+        # a radio with no model
         self.assertEqual(wmm.plan(self.model, [self.empty, self.empty]), (0x803000, wmm.sector(self.model, 1)))
-
-    def test_a_radio_with_this_model_gets_nothing(self):
+        # a radio with this model gets nothing
         mine = wmm.sector(self.model, 5)
         self.assertIsNone(wmm.plan(self.model, [mine, self.empty]))
         self.assertIsNone(wmm.plan(self.model, [self.empty, mine]))
         self.assertIsNone(wmm.plan(self.model, [wmm.sector(self.model, 4), mine]))
-
-    def test_a_radio_with_another_model_gets_it_in_the_other_sector(self):
+        # a radio with another model gets it in the other sector
         other = bytearray(wmm.sector(self.model, 5))
         other[64:68] = struct.pack("<f", -29000.0)
         struct.pack_into("<I", other, 1564, zlib.crc32(bytes(other[:1564])))
@@ -182,18 +179,17 @@ class Plan(unittest.TestCase):
         self.assertEqual(wmm.plan(self.model, [wmm.sector(self.model, 4), bytes(other)]),
                          (0x803000, wmm.sector(self.model, 6)))
 
-    def test_a_sequence_number_that_wraps(self):
+    def test_sequence_numbers_and_damaged_sectors(self):
+        # a sequence number that wraps
         self.assertIsNone(wmm.plan(self.model, [wmm.sector(self.model, 0xFFFFFFFF), wmm.sector(self.model, 0)]))
         newer = wmm.plan(self.later, [wmm.sector(self.model, 0xFFFFFFFF), wmm.sector(self.model, 0)])
         self.assertEqual(newer, (0x803000, wmm.sector(self.later, 1)))     # 0 is after 0xFFFFFFFF
-
-    def test_a_sector_that_is_not_a_model_is_written_over(self):
+        # a sector that is not a model is written over
         broken = bytearray(wmm.sector(self.model, 5))
         broken[100] ^= 1                                    # the CRC does not agree
         self.assertEqual(wmm.plan(self.model, [bytes(broken), self.empty]), (0x803000, wmm.sector(self.model, 1)))
         self.assertEqual(wmm.plan(self.model, [bytes(broken), wmm.sector(self.model, 2)]), None)
-
-    def test_a_later_model_in_the_radio_is_kept(self):
+        # a later model in the radio is kept
         self.assertIsNone(wmm.plan(self.model, [wmm.sector(self.later, 3), self.empty]))
         self.assertEqual(wmm.plan(self.later, [wmm.sector(self.model, 3), self.empty]),
                          (0x804000, wmm.sector(self.later, 4)))
@@ -212,13 +208,13 @@ class ModelBlock(unittest.TestCase):
     def setUp(self):
         home(self)
 
-    def test_firmware_before_1_3_56_gets_no_model(self):
+    def test_which_firmware_gets_the_model(self):
+        # firmware before 1 3 56 gets no model
         for revision in ("S6-1.3.55", "S6-1.3.55-RNGD", "5f593b2", None):
             link = FakeLink({})
             self.assertIsNone(actions.model_block(link, SimpleNamespace(firmware_revision=revision)))
             self.assertEqual(link.reads, [])
-
-    def test_1_3_56_gets_the_model_once(self):
+        # 1 3 56 gets the model once
         link = FakeLink({})
         at, block, name = actions.model_block(link, SimpleNamespace(firmware_revision="S6-1.3.56"))
         self.assertEqual((at, name), (0x803000, "WMM2025"))
@@ -330,9 +326,15 @@ class Newer(unittest.TestCase):
         return wmm.newer(wmm.built_in(), self.get, self.list, user)
 
     def test_two_sites_with_the_same_model(self):
+        # two sites with the same model
         found = self.newer()
         self.assertEqual((found.name, found.epoch), ("WMM2030", 2030.0))
         self.assertTrue(wmm.agrees(found))
+        # kept and used
+        found = self.newer()
+        wmm.keep(found)
+        wmm.keep(found)                                     # a second time: the copy is replaced
+        self.assertEqual(wmm.current().name, "WMM2030")
 
     def test_one_site_only_is_not_enough(self):
         del self.pages[self.ARCHIVE]
@@ -366,14 +368,14 @@ class Newer(unittest.TestCase):
             self.newer()
         self.assertIn("WMM2030 did not pass the checks.", str(e.exception))
 
-    def test_no_newer_model(self):
+    def test_no_newer_model_and_no_answer(self):
+        # no newer model
         now = (wmm.BUILT_IN / "WMM2025.COF").read_text()
         for url in list(self.pages):
             if url.endswith(".zip"):
                 self.pages[url] = zipped({"WMM.COF": now})
         self.assertIsNone(self.newer())
-
-    def test_no_source_answers(self):
+        # no source answers
         self.pages.clear()
         with self.assertRaises(wmm.WmmError) as e:
             self.newer()
@@ -392,12 +394,6 @@ class Newer(unittest.TestCase):
     def test_the_built_in_list_has_three_hosts(self):
         hosts = {wmm._site(u) for u in wmm.sources(user=False)}
         self.assertEqual(hosts, {"ncei.noaa.gov", "web.archive.org", "sourceforge.net"})
-
-    def test_kept_and_used(self):
-        found = self.newer()
-        wmm.keep(found)
-        wmm.keep(found)                                     # a second time: the copy is replaced
-        self.assertEqual(wmm.current().name, "WMM2030")
 
 
 def geographiclib_zip(model, ident=b"WMM2025A", tesla=False, name="wmm2025", epoch=None):
@@ -424,7 +420,8 @@ def geographiclib_zip(model, ident=b"WMM2025A", tesla=False, name="wmm2025", epo
 class GeographicLib(unittest.TestCase):
     """GeographicLib's copy of the model."""
 
-    def test_it_decodes_to_the_90_lines_of_wmm_cof(self):
+    def test_its_file_gives_the_model(self):
+        # it decodes to the 90 lines of wmm cof
         now = wmm.built_in()
         models, tests = [], []
         wmm._found_in("wmm2025.zip", geographiclib_zip(now), models, tests)
@@ -434,8 +431,7 @@ class GeographicLib(unittest.TestCase):
         self.assertEqual(models[0].key(), now.key())
         self.assertEqual(wmm.parse_cof(models[0].cof).rows, now.rows)       # what keep() writes reads back the same
         self.assertEqual(tests, [])
-
-    def test_a_file_in_tesla(self):
+        # a file in tesla
         models = []
         wmm._found_in("x.zip", geographiclib_zip(wmm.built_in(), tesla=True), models, [])
         self.assertEqual(models[0].key(), wmm.built_in().key())
@@ -502,15 +498,17 @@ class Actions(unittest.TestCase):
     def setUp(self):
         self.home = home(self)
 
-    def test_the_question_after_the_last_day(self):
+    def test_nothing_newer(self):
+        # the question after the last day
         self.assertIsNone(actions.model_expired(datetime.date(2029, 12, 31)))
         self.assertEqual(actions.model_expired(datetime.date(2030, 1, 1)),
                          "WMM2025 is valid until 31 December 2029. Get a newer World Magnetic Model from the Internet?")
-
-    def test_no_newer_model_on_the_internet(self):
+        # no newer model on the internet
         with mock.patch.object(wmm, "newer", lambda now, get: None):
             self.assertEqual(actions.model_check(),
                              "There is no newer World Magnetic Model on the Internet. The radios keep WMM2025.")
+        # an older file
+        self.assertEqual(actions.model_file(wmm.BUILT_IN / "WMM2025.COF"), "WMM2025 was checked. The radios keep WMM2025.")
 
     def test_a_newer_model_from_the_internet(self):
         name, cof, tests = later_model()
@@ -534,9 +532,6 @@ class Actions(unittest.TestCase):
         (self.home / "WMM2035_TEST_VALUES.txt").write_text(tests)
         self.assertEqual(actions.model_file(self.home / "WMM.COF"),
                          "WMM2035 was checked. The next Write sends it to each radio.")
-
-    def test_an_older_file(self):
-        self.assertEqual(actions.model_file(wmm.BUILT_IN / "WMM2025.COF"), "WMM2025 was checked. The radios keep WMM2025.")
 
     def test_a_file_that_is_not_a_model(self):
         bad = self.home / "x.zip"

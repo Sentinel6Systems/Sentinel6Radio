@@ -221,9 +221,14 @@ def load(path=None):
         for knob in ("sb1_knob", "sb2_knob"):
             if settings.get(knob) == 3:         # Talkgroup is gone: Unassigned
                 settings[knob] = 0
+        settings.pop("star_long", None)         # the * key is always Keypad Lock, and no other press is
+        for press in ("sb1_short", "sb1_long", "sb2_short", "sb2_long", "hash_long"):
+            if settings.get(press) == 4:
+                settings[press] = 0
         if settings.get("updown_short") == 2:   # Talkgroup / Squelch is gone: the standard, Zone Up/Down
             settings["updown_short"] = 1
     tyt_og_template.mark_damaged(template["channels"])
+    tyt_og_template.keep_p1_in_zone(template["zones"])
     for c in template["channels"]:              # a file of CPS 1.5.0 has no SPDR Rate: 1600
         c.setdefault("spdr_rate", cp.SPDR_RATE_NEW if c.get("mode") == "SPDR" else None)
     return template

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cable_sim import CableRadio                                            # noqa: E402
 from s6cps import detect                                                    # noqa: E402
-from s6cps.core import model                                                # noqa: E402
+from s6cps.core import model, template                                      # noqa: E402
 from s6cps.devices import cable_radio                                       # noqa: E402
 
 CABLE = model.Detected(model.CABLE, "COM7", 0x0403, 0x6001, port="COM7", usb_port="1-2")
@@ -98,6 +98,53 @@ class PageCommand(unittest.TestCase):
         self.assertFalse(window.page_command.isHidden())
         window.show_status(detect.Status())
         self.assertTrue(window.page_command.isHidden())
+
+    def test_the_place_of_the_radio_screen_preview(self):
+        """Under the tree for each radio, in every view. The screen of a DM32 gets smaller to fit in the space."""
+        with mock.patch.object(self.app.TemplatePage, "radio_variant", lambda page: page.of_radio), \
+                mock.patch.object(self.app.TemplatePage, "of_radio", "5w", create=True):
+            window = self.app.Window()
+            self.addCleanup(window.deleteLater)
+            page, panel = window.template_page, window.radio_screen
+            channel = dict(number=1, name="Base 1", mode="FM", rx_mhz=440.0, tx_mhz=440.0, power_level=8,
+                           wide=False, rx_only=False)
+            page.template = dict(template.new({"channels": [channel]}, "x"), settings={"gps": 2})
+            window.show()
+            events = self.app.QtWidgets.QApplication.processEvents
+            size = lambda: (panel.picture.width(), panel.picture.height())
+            for variant in ("5w", "dm32", "5w"):
+                page.of_radio = variant
+                page.refresh()
+                self.assertTrue(window.tree.parentWidget().isAncestorOf(panel))
+                for view in ("channels", "radio"):
+                    window.show_view(view)
+                    self.assertFalse(panel.isHidden())
+                if variant == "5w":
+                    self.assertEqual(size(), (160, 128))
+            page.of_radio = "dm32"
+            page.refresh()
+            seen = []
+            for high in (1000, 800, 760, 720, 640, 520, 1000):
+                window.resize(1180, high)
+                events()
+                events()
+                w, h = size()
+                seen.append(h)
+                self.assertTrue(panel.LEAST <= h <= 225 and w <= panel.WIDTH, (w, h))
+                self.assertAlmostEqual(w / h, 220 / 310, delta=0.01)            # its shape stays
+                self.assertGreaterEqual(panel.geometry().top(), window.tree.geometry().bottom())
+                self.assertLessEqual(panel.geometry().bottom(), panel.parentWidget().height())
+                if h > panel.LEAST:                                             # all lines of the tree are visible
+                    self.assertEqual(window.tree.verticalScrollBar().maximum(), 0, high)
+            self.assertEqual(seen, sorted(seen[:-1], reverse=True) + [seen[0]])
+            self.assertEqual((seen[0], seen[-2]), (225, panel.LEAST))
+            window.resize(1180, 720)                    # the size at the start: the picture and the whole tree
+            events()
+            events()
+            self.assertEqual(window.tree.verticalScrollBar().maximum(), 0)
+            self.assertTrue(page.gps_on())
+            page.template["settings"]["gps"] = 1
+            self.assertFalse(page.gps_on())
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ if WINDOWS:                                              # libusb-1.0.dll from t
 sys.path[:0] = [ROOT, SPECPATH]
 from s6cps import __version__
 import release_firmware
+if os.environ.get("S6_RELEASE") and os.path.exists(os.path.join(ROOT, "s6cps", "data", "guide", "pictures", "PLACEHOLDERS")):
+    sys.exit("The build stops. Pictures of the User Guide are missing (packaging/make-guide-screens.py).")
 release_firmware.check(os.environ.get("S6_RELEASE"))       # one signed package for each Radio Type, or no build
 
 a = Analysis(

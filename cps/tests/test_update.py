@@ -241,8 +241,8 @@ class OemRadio:
         return None
 
 
-class Install(Bench):
-    """A first install: a radio with TYT firmware gets the Sentinel6 firmware."""
+class InstallBench(Bench):
+    """A radio with TYT firmware, for the tests of an install."""
 
     SIZE = 64 * 1024                    # the made-up chip is small: the real one has 16 MB
 
@@ -256,6 +256,10 @@ class Install(Bench):
     def take(self, name="Radio D"):
         return oem.take(name, SOCKET, root=self.oem_root, open_link=lambda port: oem.OemLink(device=self.oem),
                         size=self.SIZE, pause=lambda seconds: None)
+
+
+class Install(InstallBench):
+    """A first install: a radio with TYT firmware gets the Sentinel6 firmware."""
 
     def test_the_backup_of_the_whole_chip(self):
         seen = []
@@ -349,7 +353,7 @@ class Install(Bench):
         self.assertEqual(sorted(set(words.INSTALL_STEP_OF) - {"again", "codeplug"}), sorted(words.UPDATE_STEP_OF))
 
 
-class FirstStart(Install):
+class FirstStart(InstallBench):
     """Step 4 of an install: the first start after TYT firmware can end in
     Firmware Update mode, and steps 4 and 5 can be done later (1.3.7)."""
 
@@ -584,6 +588,19 @@ class Guided(Bench):
             self.assertIn("version %s, UV390 5W" % revision[3:], words.update_question(ticket.identity, self.package)[1])
             self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info
             self.assertEqual(self.confirm(ticket).identity.firmware_version, "1.0.1")
+
+    def test_a_new_build_of_the_same_version(self):
+        """The radio has 1.0.1 and gets another build of 1.0.1: the build time tells which one it has."""
+        old = FakeRadio(b"", built="20261227064351", revision="S6-1.0.1").info
+        self.radio.info = old
+        ticket = self.prepare()
+        text = words.update_question(ticket.identity, self.package)[1]
+        self.assertIn("version 1.0.1, UV390 5W (%s)" % words.firmware_date("20261227064351"), text)
+        self.assertIn("version 1.0.1, UV390 5W (%s)" % words.firmware_date(NEW), text)
+        with self.assertRaises(update.UpdateError):         # the first build still runs
+            self.confirm(ticket)
+        self.radio.info = FakeRadio(b"", built=NEW, revision="S6-1.0.1").info
+        self.assertEqual(self.confirm(ticket).identity.firmware_built, NEW)
 
     def test_a_different_radio_after_the_update(self):
         ticket = self.prepare()

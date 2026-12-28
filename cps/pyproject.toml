@@ -22,4 +22,4 @@ s6cps = "s6cps.__main__:main"
 include = ["s6cps*"]
 
 [tool.setuptools.package-data]
-s6cps = ["data/*.json", "data/guide/*.md", "data/brand/*.png", "data/firmware/*", "data/wmm/*"]
+s6cps = ["data/*.json", "data/guide/*.md", "data/guide/pictures/*.png", "data/brand/*.png", "data/firmware/*", "data/wmm/*"]

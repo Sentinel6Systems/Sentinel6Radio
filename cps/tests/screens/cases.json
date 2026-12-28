@@ -1,0 +1,13 @@
+[
+ {"name": "Base 1", "mode": "DMR", "rx": 440.0, "tx": 445.0, "power": 8, "zone": "Local", "place": 3, "count": 16},
+ {"name": "Hill 8", "mode": "FM", "rx": 150.0, "tx": 150.0, "power": 1, "zone": "Local", "place": 1, "count": 9, "gps": true},
+ {"name": "Radio B", "mode": "SPDR", "rx": 440.0125, "tx": 440.0125, "power": 6, "zone": "Zone One", "place": 12, "count": 16, "gps": true, "skip": true},
+ {"name": "Channel 9", "mode": "SPDR+", "rx": 440.0, "tx": 445.0, "power": 8, "zone": "Zone One", "place": 2, "count": 16, "gps": true},
+ {"name": "Channel 9", "mode": "FM", "rx": 146.52125, "tx": 146.52125, "power": 3, "zone": "Zone One 12c", "place": 2, "count": 16, "skip": true},
+ {"name": "Repeater 12", "mode": "DMR", "rx": 440.0, "tx": 445.0, "power": 8, "zone": "A long zone name", "place": 10, "count": 16, "gps": true},
+ {"name": "ABCDEFGHIJKLM", "mode": "SPDR", "rx": 440.0, "tx": 440.0, "power": 8, "zone": "Local", "place": 3, "count": 16},
+ {"name": "North Hill Rptr1", "mode": "DMR", "rx": 440.0, "tx": 445.0, "power": 8, "zone": "Local", "place": 3, "count": 16, "gps": true},
+ {"name": "ABCDEFGHIJKLMNOP", "mode": "SPDR+", "rx": 440.0, "tx": 440.0, "power": 8, "zone": "Local", "place": 3, "count": 16},
+ {"name": "0O8B1Il?", "mode": "FM", "rx": 162.55, "tx": 162.55, "power": 8, "zone": "qgjy {|}~", "place": 3, "count": 16},
+ {"name": "%&@#$_", "mode": "DMR", "rx": 440.0, "tx": 440.0, "power": 8, "zone": "MWmw 5S2Z6G", "place": 3, "count": 16}
+]

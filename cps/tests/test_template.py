@@ -175,37 +175,27 @@ class Checks(unittest.TestCase):
     def setUp(self):
         self.lists = tp.from_image(made_up_image())
 
-    def only(self):
-        found = tp.problems(self.lists)
-        self.assertEqual(len(found), 1, found)
-        return found[0]
+    def test_each_problem(self):
+        same = dict(self.lists["contacts"][0])
+        for change, problem in (
+                (lambda x: x["zones"][0]["channels"].append(9), "Zone 1: Channel 9 is not in the Channels."),
+                (lambda x: x["channels"][0].update(name="A name of 17 char"),
+                 "Channel 1: The Channel Name must have 1 to 16 characters."),
+                (lambda x: x["channels"][0].update(tx_mhz=300.0), "Channel 1: The radio cannot tune the TX Frequency. "
+                                                                  "Use 127 to 178 MHz, 190 to 282 MHz or 380 to 564 MHz."),
+                (lambda x: x["contacts"].append(same), "Contact 1 is in the list 2 times."),
+                (lambda x: x["channels"][0].update(contact=44), "Channel 1: Contact 44 is not in the Contacts.")):
+            lists = tp.from_image(made_up_image())
+            change(lists)
+            self.assertEqual(tp.problems(lists), [problem])
 
-    def test_a_zone_with_a_channel_that_is_not_there(self):
-        self.lists["zones"][0]["channels"].append(9)
-        self.assertEqual(self.only(), "Zone 1: Channel 9 is not in the Channels.")
-
-    def test_a_name_that_is_too_long(self):
-        self.lists["channels"][0]["name"] = "A name of 17 char"
-        self.assertEqual(self.only(), "Channel 1: The Channel Name must have 1 to 16 characters.")
-
-    def test_a_frequency_that_the_radio_cannot_tune(self):
-        self.lists["channels"][0]["tx_mhz"] = 300.0
-        self.assertEqual(self.only(), "Channel 1: The radio cannot tune the TX Frequency. "
-                                      "Use 127 to 178 MHz, 190 to 282 MHz or 380 to 564 MHz.")
-        for mhz in (127.0, 178.0, 220.0, 380.0, 564.0):                    # the edges and 220 MHz: accepted
+    def test_the_edges_of_the_frequencies(self):
+        for mhz in (127.0, 178.0, 220.0, 380.0, 564.0):
             self.lists["channels"][0]["tx_mhz"] = mhz
             self.assertEqual(tp.problems(self.lists), [], mhz)
         for mhz in (126.99, 185.0, 290.0, 600.0):
             self.lists["channels"][0]["tx_mhz"] = mhz
             self.assertTrue(tp.problems(self.lists), mhz)
-
-    def test_a_number_that_is_used_2_times(self):
-        self.lists["contacts"].append(dict(self.lists["contacts"][0]))
-        self.assertEqual(self.only(), "Contact 1 is in the list 2 times.")
-
-    def test_a_contact_that_is_not_there(self):
-        self.lists["channels"][0]["contact"] = 44
-        self.assertEqual(self.only(), "Channel 1: Contact 44 is not in the Contacts.")
 
     def test_lists_with_a_problem_are_not_written(self):
         self.lists["channels"][0]["colour_code"] = 16
@@ -672,6 +662,7 @@ class WriteTemplate(Home):
         settings = codeplug["settings"]
         self.assertFalse(settings["write"])
         self.radio.flash[st.ADDR_BUTTONS + 5] = 0           # Side Button 2, Hold + Knob: an empty byte is set (test_buttons)
+        self.radio.flash[st.ADDR_STAR_LONG] = 4             # as the * key
         self.assertEqual(st.apply_settings(dict(settings, write=True), bytes(self.radio.flash)),
                          bytes(self.radio.flash))                             # the same values: the same bytes
         before = bytearray(self.radio.flash[st.ADDR:st.ADDR + st.SIZE])
@@ -715,9 +706,9 @@ class WriteTemplate(Home):
         image[st.ADDR_BUTTONS:st.ADDR_BUTTONS + 10] = b"\xff" * 10
         got = st.settings_of(bytes(image))
         self.assertEqual({n: got[n] for n in st.BUTTON_STANDARD}, st.BUTTON_STANDARD)
-        self.assertEqual((got["sb1_short"], got["sb2_long"], got["sb2_knob"], got["star_long"], got["sb1_knob"],
-                          got["updown_short"], got["updown_long"]), (2, 1, 0, 4, 2, 1, 1))
-        # Scan On/Off, Monitor, Unassigned, Keypad Lock, TX Power, Zone Up/Down, Squelch Up/Down
+        self.assertEqual((got["sb1_short"], got["sb2_long"], got["sb2_knob"], got["sb1_knob"],
+                          got["updown_short"], got["updown_long"]), (2, 1, 0, 2, 1, 1))
+        # Scan On/Off, Monitor, Unassigned, TX Power, Zone Up/Down, Squelch Up/Down
         image[st.ADDR_BUTTONS + 8:st.ADDR_BUTTONS + 10] = bytes([2, 9])         # 9: out of range
         got = st.settings_of(bytes(image))
         self.assertEqual((got["updown_short"], got["updown_long"]), (1, 1))     # 2: the old Talkgroup / Squelch
@@ -725,18 +716,18 @@ class WriteTemplate(Home):
         self.assertEqual(st.apply_settings(keys, bytes(image))[st.ADDR_BUTTONS + 8], 1)
         fields = {f[0]: f for f in st.FIELDS}
         self.assertIn(1, st.allowed(fields["sb1_long"]))                    # Monitor: a Long Press of a side button
-        for name in ("sb1_short", "sb2_short", "star_long", "hash_long"):
+        for name in ("sb1_short", "sb2_short", "hash_long"):
             self.assertNotIn(1, st.allowed(fields[name]))
         self.assertEqual(st.allowed(fields["sb1_knob"]), [0, 1, 2])
         self.assertEqual(st.allowed(fields["sb2_knob"]), [0, 1, 2])             # no Talkgroup
-        for name in ("sb1_short", "sb1_long", "sb2_short", "sb2_long", "star_long", "hash_long"):
+        for name in ("sb1_short", "sb1_long", "sb2_short", "sb2_long", "hash_long"):
             self.assertIn(8, st.allowed(fields[name]))                          # VFO/Channel Mode
             self.assertEqual(st.value_text(fields[name], 9), "Backlight")
             self.assertNotEqual(st.BUTTON_STANDARD[name], 8)                     # never a standard
         image[st.ADDR_BUTTONS:st.ADDR_BUTTONS + 8] = bytes([1, 9, 2, 0, 4, 2, 0xFF, 7])
         got = st.settings_of(bytes(image))
         self.assertEqual([got[n] for n in ("sb1_short", "sb1_long", "sb2_short", "sb2_long", "sb1_knob", "sb2_knob",
-                                           "star_long", "hash_long")], [0, 9, 2, 0, 2, 2, 4, 7])
+                                           "hash_long")], [0, 9, 2, 0, 2, 2, 7])
         image[st.ADDR_BUTTONS + 4:st.ADDR_BUTTONS + 6] = bytes([3, 4])           # the old Talkgroup; 4 reads as the standard
         got = st.settings_of(bytes(image))
         self.assertEqual((got["sb1_knob"], got["sb2_knob"]), (0, 0))
@@ -753,6 +744,7 @@ class WriteTemplate(Home):
         same = dict(st.settings_of(bytes(blank)), write=True)
         expected = bytearray(blank)                 # the standards: the bytes stay 0xFF, but not the knob of Side
         expected[st.ADDR_BUTTONS + 5] = 0           # Button 2: older firmware reads 0xFF as Talkgroup
+        expected[st.ADDR_STAR_LONG] = 4             # and the * key: always Keypad Lock
         self.assertEqual(st.apply_settings(same, bytes(blank)), bytes(expected))
         other = bytearray(blank)
         for at in (82, 83, 90, 96, 97, 98):     # reserved bytes, and Bearing and Coordinate Format at a value
@@ -765,12 +757,39 @@ class WriteTemplate(Home):
         same.update(sb2_long=0, sb1_short=3, sb1_knob=1, updown_long=0)
         after = st.apply_settings(same, bytes(blank))
         self.assertEqual(after[st.ADDR_BUTTONS:st.ADDR_BUTTONS + 10],
-                         bytes([3, 0xFF, 0xFF, 0, 1, 0, 0xFF, 0xFF, 0xFF, 0]))
+                         bytes([3, 0xFF, 0xFF, 0, 1, 0, 4, 0xFF, 0xFF, 0]))
         self.assertEqual({i for i in range(len(after)) if after[i] != blank[i]},
                          {st.ADDR_BUTTONS, st.ADDR_BUTTONS + 3, st.ADDR_BUTTONS + 4, st.ADDR_BUTTONS + 5,
-                          st.ADDR_BUTTONS + 9})
+                          st.ADDR_STAR_LONG, st.ADDR_BUTTONS + 9})
         same["sb1_short"] = 1                                               # Monitor is not for a Short Press
         self.assertEqual(st.problems(same), ["The value of the setting Side Button 1, Short Press is not permitted."])
+
+    def test_only_the_star_key_locks(self):
+        """Keypad Lock is always the long press of the * key and no choice. Each other press that has it is Unassigned."""
+        from s6cps.devices import tyt_og_settings as st
+        presses = {"sb1_short": 0, "sb1_long": 1, "sb2_short": 2, "sb2_long": 3, "hash_long": 7}
+        self.assertNotIn("star_long", st.NAMES)
+        for field in st.FIELDS:
+            self.assertNotIn("Keypad Lock", [text for _, text in field[5]] if isinstance(field[5], list) else [])
+        image = bytearray(self.radio.flash)
+        for star in (0, 2, 4, 0xFF):
+            for at in presses.values():
+                image[st.ADDR_BUTTONS + at] = 4
+            image[st.ADDR_STAR_LONG] = star
+            got = st.settings_of(bytes(image))
+            self.assertEqual([got[name] for name in presses], [0] * 5)
+            after = st.apply_settings(dict({name: got[name] for name in presses}, write=True), bytes(image))
+            self.assertEqual([after[st.ADDR_BUTTONS + at] for at in presses.values()], [0] * 5)
+            self.assertEqual(after[st.ADDR_STAR_LONG], 4)
+        # A saved codeplug that has it
+        codeplug = template.new(tp.from_image(bytes(self.radio.flash)), "test")
+        codeplug["settings"] = dict(got, star_long=2, **dict.fromkeys(presses, 4))
+        with tempfile.TemporaryDirectory() as folder:
+            template.save(codeplug, Path(folder) / "lock.json")
+            settings = template.load(Path(folder) / "lock.json")["settings"]
+        self.assertEqual([settings[name] for name in presses], [0] * 5)
+        self.assertNotIn("star_long", settings)
+        self.assertEqual(st.problems(dict({name: settings[name] for name in presses}, write=True)), [])
 
     def test_each_setting_has_a_hint(self):
         from s6cps.devices import tyt_og_settings as st
@@ -910,8 +929,33 @@ class ZoneScan(unittest.TestCase):
             lists = copy.deepcopy(self.lists)
             lists["zones"][0][key] = value
             self.assertTrue(any(p.startswith("Zone 1: The value of") for p in tp.problems(lists)), (key, value))
-        self.zone.update(p1=999)                    # not in the zone: the radio does not check, nor does the CPS
+
+    def test_a_p1_outside_the_zone_is_selected_channel(self):
+        """The scan stays in the zone. A codeplug that has such a P1: from a radio, from a file, and in a Write."""
+        outside = self.zone["channels"].pop()
+        inside = self.zone["channels"][0]
+        self.zone.update(p1=inside, sample=4)
+        image = bytearray(tp.apply(self.lists, self.image))
+        at = next(at for kind, at, _ in cp.custom_blocks(bytes(image)) if kind == cp.CUSTOM_SCAN)
+        struct.pack_into("<H", image, at + 2, outside)
+        self.assertEqual(cp.zone_scan(bytes(image))[1][0], outside)
+        read = tp.from_image(bytes(image))
+        self.assertEqual((read["zones"][0]["p1"], read["zones"][0]["sample"]), (0, 4))
+        self.zone["p1"] = outside
         self.assertEqual(tp.problems(self.lists), [])
+        self.assertEqual(tp.scan_of(self.zone), (0, 4))                         # shown and written
+        self.assertEqual(cp.zone_scan(tp.apply(self.lists, bytes(image)))[1], (0, 4))
+        zones = copy.deepcopy(self.lists["zones"])
+        tp.keep_p1_in_zone(zones)                                               # template.load()
+        self.assertEqual(zones[0]["p1"], 0)
+        codeplug = template.new(copy.deepcopy(self.lists), "test")
+        with tempfile.TemporaryDirectory() as folder:
+            template.save(codeplug, Path(folder) / "p1.json")
+            self.assertEqual(template.load(Path(folder) / "p1.json")["zones"][0]["p1"], 0)
+        for value in (inside, 0, 0xFFFF):
+            zones[0]["p1"] = value
+            tp.keep_p1_in_zone(zones)
+            self.assertEqual(zones[0]["p1"], value)
 
     def test_the_window_rules(self):
         names = {c["number"]: c["name"] for c in self.lists["channels"]}
@@ -1020,14 +1064,8 @@ class ChannelPower(unittest.TestCase):
     def setUp(self):
         self.addCleanup(form.POWER_VARIANT.__setitem__, 0, form.POWER_VARIANT[0])
 
-    def test_the_levels_of_each_radio_type(self):
-        form.POWER_VARIANT[0] = "5w"
-        self.assertEqual(form.power_choices(), [(1, "V-LO (50 mW)"), (3, "LO (500 mW)"), (6, "MED (2 W)"), (8, "HI (5 W)")])
-        form.POWER_VARIANT[0] = "10w"
-        self.assertEqual(form.power_choices(), [(1, "V-LO (50 mW)"), (3, "LO (500 mW)"), (6, "MED (2 W)"), (8, "HI (5 W)"),
-                                                (9, "V-HI (10 W)")])
-
-    def test_every_byte_reads_as_its_level(self):
+    def test_the_levels(self):
+        # every byte reads as its level
         levels = {1: "V-LO", 3: "LO", 6: "MED", 8: "HI"}
         for byte in range(256):                                              # any other byte: the top level
             self.assertEqual(cp.power_level_of(byte, "5w")[0], levels.get(byte, "HI"), byte)
@@ -1035,6 +1073,21 @@ class ChannelPower(unittest.TestCase):
         self.assertEqual(cp.power_text(9), "V-HI (10 W)")                         # the command-line listing
         self.assertEqual(cp.power_text(3), "LO (500 mW)")
         self.assertEqual(cp.power_text(8, "10w"), "HI (5 W)")
+        # what the radio reads
+        self.assertNotIn("From Radio", [t for _, t in form.power_choices()])
+        lists = tp.from_image(made_up_image())
+        record = bytearray.fromhex(lists["channels"][0]["record"])
+        for raw, shown in ((0, 9), (1, 1), (9, 9), (10, 9), (255, 9)):
+            record[25] = raw
+            self.assertEqual(cp.channel(1, bytes(record)).power_level, shown, raw)
+        ch = dict(lists["channels"][0], power_level=0)
+        self.assertTrue(any("Channel Power" in p for p in tp.problems(dict(lists, channels=[ch] + lists["channels"][1:]))))
+        # the levels of each radio type
+        form.POWER_VARIANT[0] = "5w"
+        self.assertEqual(form.power_choices(), [(1, "V-LO (50 mW)"), (3, "LO (500 mW)"), (6, "MED (2 W)"), (8, "HI (5 W)")])
+        form.POWER_VARIANT[0] = "10w"
+        self.assertEqual(form.power_choices(), [(1, "V-LO (50 mW)"), (3, "LO (500 mW)"), (6, "MED (2 W)"), (8, "HI (5 W)"),
+                                                (9, "V-HI (10 W)")])
 
     def test_the_byte_is_written_only_when_the_level_changes(self):
         lists = tp.from_image(made_up_image())
@@ -1054,17 +1107,12 @@ class ChannelPower(unittest.TestCase):
                     self.assertEqual(new[25], wanted if changed_level else byte, (variant, byte, wanted))
                     self.assertLessEqual(set(changed(new, bytes(record))), {25})
 
-    def test_what_the_radio_reads(self):
-        self.assertNotIn("From Radio", [t for _, t in form.power_choices()])
-        lists = tp.from_image(made_up_image())
-        record = bytearray.fromhex(lists["channels"][0]["record"])
-        for raw, shown in ((0, 9), (1, 1), (9, 9), (10, 9), (255, 9)):
-            record[25] = raw
-            self.assertEqual(cp.channel(1, bytes(record)).power_level, shown, raw)
-        ch = dict(lists["channels"][0], power_level=0)
-        self.assertTrue(any("Channel Power" in p for p in tp.problems(dict(lists, channels=[ch] + lists["channels"][1:]))))
-
-    def test_a_byte_the_radio_reads_as_the_top_step_stays(self):
+    def test_the_top_step(self):
+        # new channels have the top step
+        self.assertEqual(tp.plain_channel()["power_level"], 9)
+        self.assertEqual(cp.channel(0, tp.NEW_CHANNEL).power_level, 9)
+        self.assertNotIn("tx_power", [f[0] for f in st.FIELDS])
+        # a byte the radio reads as the top step stays
         image = made_up_image()
         lists = tp.from_image(image)
         record = bytearray.fromhex(lists["channels"][0]["record"])
@@ -1074,11 +1122,6 @@ class ChannelPower(unittest.TestCase):
         self.assertEqual(tp.channel_record(lists["channels"][0], bytes(record))[25], 0)   # unchanged: stays 0
         lists["channels"][0]["power_level"] = 3
         self.assertEqual(tp.channel_record(lists["channels"][0], bytes(record))[25], 3)
-
-    def test_new_channels_have_the_top_step(self):
-        self.assertEqual(tp.plain_channel()["power_level"], 9)
-        self.assertEqual(cp.channel(0, tp.NEW_CHANNEL).power_level, 9)
-        self.assertNotIn("tx_power", [f[0] for f in st.FIELDS])
 
 
 class NotRead(unittest.TestCase):
@@ -1093,7 +1136,7 @@ class NotRead(unittest.TestCase):
     def test_a_press_set_to_the_old_vox_value_shows_as_unassigned(self):
         for values in (st._PRESS, st._LONG):
             self.assertNotIn("VOX On/Off", dict(values).values())
-        for name in ("sb1_short", "sb2_long", "star_long", "hash_long"):
+        for name in ("sb1_short", "sb2_long", "hash_long"):
             values = {f[0]: f[5] for f in st.FIELDS}[name]
             self.assertEqual(st._table_byte(name, values, st.PRESS_RESERVED), 0)
         self.assertEqual(st._table_byte("sb2_knob", st._KNOB, 6), st.STANDARD["sb2_knob"])   # not a press: the standard
@@ -1105,9 +1148,41 @@ class Form(unittest.TestCase):
     def setUp(self):
         self.lists = tp.from_image(made_up_image())
 
-    def test_a_form_that_was_not_changed_changes_nothing(self):
+    def test_values_tables_and_words(self):
+        # a form that was not changed changes nothing
         for entry in self.lists["channels"]:
             self.assertEqual(form.channel_from(entry, form.channel_values(entry)), entry)
+        # a frequency that is not a number
+        self.assertEqual(form.frequency(" 462,5625 MHz", "RX Frequency"), 462.5625)
+        with self.assertRaises(form.FormError) as e:
+            form.frequency("four", "RX Frequency")
+        self.assertEqual(str(e.exception), "The RX Frequency must be a number in MHz, for example 462.5625.")
+        # tables and words
+        rows = form.channel_rows(self.lists["channels"])
+        self.assertEqual(rows[0][:3], (1, "ENC", "DMR"))
+        self.assertEqual(form.zone_rows(self.lists["zones"]), [(1, "Test", "", 3, "1-3", "Selected Channel")])
+        self.assertEqual(form.zone_rows(self.lists["zones"], self.lists["channels"])[0][2:4],
+                         (" ".join(form.zone_modes(self.lists["zones"][0], self.lists["channels"])), 3))
+        self.assertEqual(form.summary({"revision": 2, "saved": "2026-12-12 11:30:17"}, changed=True),
+                         "Codeplug revision 2, saved 12 December 2026, 11:30:17. "
+                         "There are changes that are not saved.")
+        radios = {"bb": {"label": "B", "variant": "5w", "radio_id": 1002, "template_revision": 1,
+                         "template_written": "2026-12-12"},
+                  "aa": {"label": "A", "variant": "5w", "radio_id": 1102, "template_revision": 2},
+                  "cc": {"label": "C", "variant": "10w", "radio_id": 1101}}
+        self.assertEqual([row[4] for row in words.fleet_rows(radios)], ["2", "1", "Not written"])
+        self.assertNotIn("current", repr(words.fleet_rows(radios)).lower().replace("not written", ""))
+        # the words after a write
+        from types import SimpleNamespace
+        window = (Path(words.__file__).parent / "app.py").read_text(encoding="utf-8")
+        self.assertIn("confirm=question()", window)  # asks first
+        self.assertIn("actions.template_save(copy.deepcopy(to_write))", window)                  # saves before the Write
+        self.assertEqual(words.write_outcome(SimpleNamespace(to_write=[1], warnings=[], clock=None), None, 3),
+                         ["Write successful and verified. The radio has revision 3."])
+        self.assertEqual(words.outcome(words.WRITE, 3),
+                         "Write successful and verified. The radio has revision 3.")
+        self.assertEqual(words.nothing_to_do(words.WRITE),
+                         "The radio and the codeplug are identical. No data was written to the radio.")
 
     def test_the_tone_list(self):
         self.assertEqual((form.TONES[0], form.TONES[1], form.TONES[39], form.TONES[40], form.TONES[122],
@@ -1146,12 +1221,6 @@ class Form(unittest.TestCase):
         wrong = dict(entry, rx_tone="? (0x1ABC)")               # not a tone, and not what the record has
         self.assertIn("The RX Tone is not a correct CTCSS frequency or DCS code.",
                       " ".join(tp.problems(dict(lists, channels=[wrong], zones=[]))))
-
-    def test_a_frequency_that_is_not_a_number(self):
-        self.assertEqual(form.frequency(" 462,5625 MHz", "RX Frequency"), 462.5625)
-        with self.assertRaises(form.FormError) as e:
-            form.frequency("four", "RX Frequency")
-        self.assertEqual(str(e.exception), "The RX Frequency must be a number in MHz, for example 462.5625.")
 
     def test_edit_through_the_form(self):
         entry = self.lists["channels"][2]                                     # Analog
@@ -1207,7 +1276,13 @@ class Form(unittest.TestCase):
         bad["channels"][0] = dict(bad["channels"][0], admit=3)
         self.assertTrue(any("Admit Criteria" in p for p in tp.problems(bad)))
 
-    def test_a_new_channel_is_a_copy(self):
+    def test_new_entries(self):
+        # new entries of the other kinds
+        self.assertEqual(form.new_entry(self.lists, "zones")["number"], 2)
+        self.assertEqual(form.new_entry(self.lists, "contacts"),
+                         {"number": 2, "name": "Contact 2", "call_id": 1, "call_type": "group"})
+        self.assertEqual(form.new_entry(self.lists, "rx_group_lists")["number"], 1)
+        # a new channel is a copy
         new = form.new_entry(self.lists, "channels", like=self.lists["channels"][1])
         self.assertEqual((new["number"], new["name"]), (4, "Channel 4"))
         self.assertEqual(new["record"], self.lists["channels"][1]["record"])
@@ -1219,12 +1294,6 @@ class Form(unittest.TestCase):
         new = form.new_entry(self.lists, "channels")
         self.assertEqual(new["record"], tp.plain_channel()["record"])
         self.assertEqual((new["power_level"], new["rx_tone"], new["mode"]), (9, None, "FM"))
-
-    def test_new_entries_of_the_other_kinds(self):
-        self.assertEqual(form.new_entry(self.lists, "zones")["number"], 2)
-        self.assertEqual(form.new_entry(self.lists, "contacts"),
-                         {"number": 2, "name": "Contact 2", "call_id": 1, "call_type": "group"})
-        self.assertEqual(form.new_entry(self.lists, "rx_group_lists")["number"], 1)
 
     def test_a_delete_takes_the_entry_out_of_the_lists_that_use_it(self):
         form.put(self.lists, "rx_group_lists", {"number": 1, "name": "All", "contacts": [1]})
@@ -1251,40 +1320,13 @@ class Form(unittest.TestCase):
         self.assertEqual({c["contact"] for c in self.lists["channels"] if c["mode"] == "DMR"}, {5})
         self.assertEqual(tp.problems(self.lists), [])
 
-    def test_tables_and_words(self):
-        rows = form.channel_rows(self.lists["channels"])
-        self.assertEqual(rows[0][:3], (1, "ENC", "DMR"))
-        self.assertEqual(form.zone_rows(self.lists["zones"]), [(1, "Test", "", 3, "1-3", "Selected Channel")])
-        self.assertEqual(form.zone_rows(self.lists["zones"], self.lists["channels"])[0][2:4],
-                         (" ".join(form.zone_modes(self.lists["zones"][0], self.lists["channels"])), 3))
-        self.assertEqual(form.summary({"revision": 2, "saved": "2026-12-12 11:30:17"}, changed=True),
-                         "Codeplug revision 2, saved 12 December 2026, 11:30:17. "
-                         "There are changes that are not saved.")
-        radios = {"bb": {"label": "B", "variant": "5w", "radio_id": 1002, "template_revision": 1,
-                         "template_written": "2026-12-12"},
-                  "aa": {"label": "A", "variant": "5w", "radio_id": 1102, "template_revision": 2},
-                  "cc": {"label": "C", "variant": "10w", "radio_id": 1101}}
-        self.assertEqual([row[4] for row in words.fleet_rows(radios)], ["2", "1", "Not written"])
-        self.assertNotIn("current", repr(words.fleet_rows(radios)).lower().replace("not written", ""))
-
-    def test_the_words_after_a_write(self):
-        from types import SimpleNamespace
-        window = (Path(words.__file__).parent / "app.py").read_text(encoding="utf-8")
-        self.assertIn("confirm=question()", window)  # asks first
-        self.assertIn("actions.template_save(copy.deepcopy(to_write))", window)                  # saves before the Write
-        self.assertEqual(words.write_outcome(SimpleNamespace(to_write=[1], warnings=[], clock=None), None, 3),
-                         ["Write successful and verified. The radio has revision 3."])
-        self.assertEqual(words.outcome(words.WRITE, 3),
-                         "Write successful and verified. The radio has revision 3.")
-        self.assertEqual(words.nothing_to_do(words.WRITE),
-                         "The radio and the codeplug are identical. No data was written to the radio.")
-
 
 class NameLimits(unittest.TestCase):
     """Channel, Zone and RX Group List names: 1 to 16 characters, the codeplug field. Contact
     names: 1 to 15, the most that the radio's menu shows."""
 
-    def test_16_characters(self):
+    def test_16_characters_and_15_for_a_contact(self):
+        # 16 characters
         self.assertEqual(tp.NAME_SIZE, 16)
         self.assertIsNone(tp._name_problem("A" * 16))
         self.assertEqual(tp._name_problem("A" * 17), "must have 1 to 16 characters")
@@ -1293,8 +1335,7 @@ class NameLimits(unittest.TestCase):
         self.assertIn("box.setMaxLength(max(size, len(value", source)    # no box takes one more
         self.assertIn("CONTACT_NAME_HINT", source)
         self.assertIn("CHANNEL_NAME_HINT", source)
-
-    def test_15_characters_for_a_contact(self):
+        # 15 characters for a contact
         self.assertEqual(tp.CONTACT_NAME_SIZE, 15)
         lists = tp.from_image(made_up_image())
         for name, wrong in (("C" * 15, []), ("C" * 16, ["Contact 1: The Contact Name must have 1 to 15 characters."])):
@@ -1327,7 +1368,8 @@ class Spdr(unittest.TestCase):
         """An SPDR record with Key 3; the bytes the test names win."""
         return self.record(**dict({"b24": 2, "b41": 3, "b42": 3}, **byte))
 
-    def test_byte_24(self):
+    def test_every_type_key_and_timer_byte(self):
+        # byte 24
         for value in range(256):
             mode = cp.channel(1, self.record(b24=value)).mode
             self.assertEqual(mode, {0: "FM", 2: "SPDR"}.get(value, "DMR"), value)
@@ -1335,9 +1377,26 @@ class Spdr(unittest.TestCase):
         self.assertEqual(form.CHANNEL_TYPES, ["FM", "DMR", "SPDR"])          # the badge words
         self.assertEqual(set(form.CHANNEL_TYPES), set(cp.CHANNEL_TYPE.values()))
         self.assertEqual(form.MODE_OF, {"FM": "FM", "DMR": "DMR", "SPDR": "SPDR"})
+        # every key byte
+        for value in range(256):
+            record = self.spdr(b41=value)
+            c = cp.channel(1, record)
+            self.assertEqual(c.encryption, "clear" if value in (0, 0xFF) else "key %d" % value if value <= 12 else "damaged", value)
+            self.assertEqual(tp.channel_record(dict(vars(c)), record), record)
+        # every tot byte reads as the radio does and comes back unchanged
+        for value in range(256):
+            record = self.spdr(b27=value)
+            c = cp.channel(1, record)
+            self.assertEqual(c.tot, value if 1 <= value <= 95 else 95, value)
+            self.assertEqual(tp.channel_record(dict(vars(c)), record), record)
+        self.assertEqual(form.tot_choices(spdr=True)[0], (1, "15 s"))
+        self.assertEqual(form.tot_choices(spdr=True)[-1], (95, "1425 s"))
+        self.assertEqual(len(form.tot_choices(spdr=True)), 95)
+        self.assertEqual([form.spdr_tot(u) for u in (0, 1, 95, 96, 255)], [4, 1, 95, 95, 95])       # Off: 60 s
 
-    def test_every_byte_42(self):
-        """1, 2, 3 and 4 are the SPDR Rate and stay; any other value is 1600, and a Write puts 2 in the radio."""
+    def test_every_rate_byte(self):
+        # every byte 42
+        # 1, 2, 3 and 4 are the SPDR Rate and stay; any other value is 1600, and a Write puts 2 in the radio.
         for value in range(256):
             record = self.spdr(b42=value)
             c = cp.channel(1, record)
@@ -1348,8 +1407,16 @@ class Spdr(unittest.TestCase):
             new = tp.channel_record(entry, record)
             self.assertEqual((new[42], [n for n in changed(new, record) if n != 42]), (rate, []))
             self.assertEqual(form.channel_from(entry, form.channel_values(entry)), entry)
+        # a changed rate is written and nothing else
+        for old in (1, 2, 3, 4):
+            record = self.spdr(b42=old)
+            entry = dict(vars(cp.channel(1, record)), record=record.hex())
+            for text, byte in (("3200", 4), ("2400", 1), ("1600", 2), ("1200", 3)):
+                new = tp.channel_record(form.channel_cell(entry, "SPDR Rate", text), record)
+                self.assertEqual((new[42], set(changed(new, record)) - {42}), (byte, set()))
 
-    def test_a_switch_from_own_id_digital_to_spdr_clears_the_key_mark(self):
+    def test_an_spdr_channel_has_no_radio_id_of_its_own(self):
+        # a switch from own id digital to spdr clears the key mark
         # A Digital channel with its own Radio ID keeps its key in byte 42 (0xA3 = Key 3).
         record = self.record(b38=0x80, b42=0xA3)
         self.assertTrue(cp.channel(1, record).own_id)
@@ -1358,14 +1425,12 @@ class Spdr(unittest.TestCase):
             new = tp.channel_record(entry, record)
             self.assertEqual((new[42], new[38] & 0x80), (byte, 0), rate)
             self.assertEqual(cp.channel(1, new).spdr_rate, byte)
-
-    def test_a_changed_rate_is_written_and_nothing_else(self):
-        for old in (1, 2, 3, 4):
-            record = self.spdr(b42=old)
-            entry = dict(vars(cp.channel(1, record)), record=record.hex())
-            for text, byte in (("3200", 4), ("2400", 1), ("1600", 2), ("1200", 3)):
-                new = tp.channel_record(form.channel_cell(entry, "SPDR Rate", text), record)
-                self.assertEqual((new[42], set(changed(new, record)) - {42}), (byte, set()))
+        # an spdr record with the own id mark loses it at the next write
+        record = self.spdr(b38=0x80)
+        entry = dict(vars(cp.channel(1, record)))
+        new = tp.channel_record(entry, record)
+        self.assertEqual(changed(new, record), [38])
+        self.assertEqual(new[38] & 0x80, 0)
 
     def test_a_saved_codeplug_keeps_the_rate_and_one_without_a_rate_is_1600(self):
         home = Path(tempfile.mkdtemp())
@@ -1387,6 +1452,7 @@ class Spdr(unittest.TestCase):
             self.assertEqual(tp.channel_record(spdr, record)[42], spdr["spdr_rate"])
 
     def test_the_channel_window(self):
+        # the channel window
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         try:
             from s6cps.ui.qt import QtWidgets
@@ -1407,15 +1473,7 @@ class Spdr(unittest.TestCase):
         window.type.setCurrentText("DMR")                                   # the rate is of an SPDR channel only
         self.assertFalse(window.form.isRowVisible(window.spdr_rate))
         self.assertIsNone(window.read()["spdr_rate"])
-
-    def test_the_channel_window_at_3200_has_no_time_slot(self):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        try:
-            from s6cps.ui.qt import QtWidgets
-            from s6cps.ui import template_page, theme
-        except ImportError:
-            self.skipTest("Qt (PySide6 or PyQt6) is not installed")
-        self.qt = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        # the channel window at 3200 has no time slot
         entry = dict(self.digital, mode="SPDR", encryption="key 1", tot=8, own_id=False, spdr_rate=4, timeslot=2)
         window = template_page.ChannelDialog(None, copy.deepcopy(entry), self.lists, lambda entry: "", theme.DAY)
         self.addCleanup(window.deleteLater)
@@ -1454,7 +1512,8 @@ class Spdr(unittest.TestCase):
             # A digital channel is not an SPDR channel, whatever byte 42 holds.
             self.assertEqual(form.channel_rows([cp.channel(1, record[:24] + b"\x01" + record[25:])])[0][at], slot)
 
-    def test_a_digital_channel_loses_its_own_radio_id_mark_and_keeps_its_key(self):
+    def test_a_digital_channel_loses_its_own_radio_id_mark(self):
+        # a digital channel loses its own radio id mark and keeps its key
         # Firmware 1.3.52: every
         # Write clears byte 38 bit 0x80 and moves the key from byte 42 to byte 41.
         record = self.record(b38=0x80 | 0x15, b41=0x22, b42=0xA3)            # Key 3, other bits of 38 stay
@@ -1463,8 +1522,7 @@ class Spdr(unittest.TestCase):
         self.assertEqual(set(changed(new, record)), {38, 41, 42})
         self.assertEqual((cp.channel(1, new).own_id, cp.channel(1, new).encryption), (False, "key 3"))
         self.assertEqual(tp.channel_record(dict(vars(cp.channel(1, new))), new), new)   # the next Write: no change
-
-    def test_a_clear_digital_channel_loses_its_own_radio_id_mark_and_stays_clear(self):
+        # a clear digital channel loses its own radio id mark and stays clear
         record = self.record(b38=0x80, b41=0x22, b42=0xAF)                  # the one value that is Off
         new = tp.channel_record(dict(vars(cp.channel(1, record))), record)
         self.assertEqual((new[38] & 0x80, new[41], new[42]), (0, 0xFF, 0))
@@ -1472,7 +1530,8 @@ class Spdr(unittest.TestCase):
         changed_key = tp.channel_record(dict(vars(cp.channel(1, record)), encryption="key 9"), record)
         self.assertEqual((changed_key[38] & 0x80, changed_key[41], changed_key[42]), (0, 9, 0))
 
-    def test_a_switch_to_fm_leaves_no_key(self):
+    def test_an_fm_channel_has_no_key(self):
+        # a switch to fm leaves no key
         # Firmware 1.3.42: an FM channel ignores a key. A switch to FM, from a keyed DMR channel
         # or from an own-ID DMR channel, leaves byte 41 at Encryption Off and no Radio ID mark.
         for record in (self.record(b41=3), self.record(b38=0x80, b42=0xA3), self.spdr()):
@@ -1482,44 +1541,17 @@ class Spdr(unittest.TestCase):
             self.assertEqual(cp.channel(1, new).mode, "FM")
             back = tp.channel_record(dict(vars(cp.channel(1, new))), new)
             self.assertEqual(back, new)                                     # the next write changes nothing
-
-    def test_an_fm_record_with_a_stale_key_loses_it_at_the_next_write(self):
+        # an fm record with a stale key loses it at the next write
         record = self.record(b24=0, b41=5)
         new = tp.channel_record(dict(vars(cp.channel(1, record))), record)
         self.assertEqual(new[41], 0xFF)
         for clean in (0x00, 0xFF):                                         # no key already: not written
             record = self.record(b24=0, b41=clean)
             self.assertEqual(tp.channel_record(dict(vars(cp.channel(1, record))), record), record, clean)
-
-    def test_the_fm_window_offers_no_key(self):
+        # the fm window offers no key
         self.assertIn("encryption", form.DIGITAL_ONLY)                     # no Key cell on an FM row
         fm = dict(vars(cp.channel(1, self.record(b24=0))))
         self.assertIsNone(form.channel_from(fm, form.channel_values(fm))["encryption"])
-
-    def test_an_spdr_record_with_the_own_id_mark_loses_it_at_the_next_write(self):
-        record = self.spdr(b38=0x80)
-        entry = dict(vars(cp.channel(1, record)))
-        new = tp.channel_record(entry, record)
-        self.assertEqual(changed(new, record), [38])
-        self.assertEqual(new[38] & 0x80, 0)
-
-    def test_every_tot_byte_reads_as_the_radio_does_and_comes_back_unchanged(self):
-        for value in range(256):
-            record = self.spdr(b27=value)
-            c = cp.channel(1, record)
-            self.assertEqual(c.tot, value if 1 <= value <= 95 else 95, value)
-            self.assertEqual(tp.channel_record(dict(vars(c)), record), record)
-        self.assertEqual(form.tot_choices(spdr=True)[0], (1, "15 s"))
-        self.assertEqual(form.tot_choices(spdr=True)[-1], (95, "1425 s"))
-        self.assertEqual(len(form.tot_choices(spdr=True)), 95)
-        self.assertEqual([form.spdr_tot(u) for u in (0, 1, 95, 96, 255)], [4, 1, 95, 95, 95])       # Off: 60 s
-
-    def test_every_key_byte(self):
-        for value in range(256):
-            record = self.spdr(b41=value)
-            c = cp.channel(1, record)
-            self.assertEqual(c.encryption, "clear" if value in (0, 0xFF) else "key %d" % value if value <= 12 else "damaged", value)
-            self.assertEqual(tp.channel_record(dict(vars(c)), record), record)
 
     def test_digital_to_spdr(self):
         record = self.record(b24=1, b27=0, b38=0x80 | 0x15, b41=0x22, b42=0xA5)      # its own Radio ID, Key 5

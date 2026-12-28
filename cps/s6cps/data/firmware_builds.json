@@ -150,14 +150,14 @@
       "revision": "S6-1.5.2",
       "variant": "5w",
       "version": "1.5.2",
-      "built": "20261227064351"
+      "built": "20261228022020"
     },
     {
       "platform_code": 6,
       "revision": "S6-1.5.2",
       "variant": "10w",
       "version": "1.5.2",
-      "built": "20261227064351"
+      "built": "20261228022020"
     },
     {
       "platform_code": 21298,
@@ -165,6 +165,13 @@
       "variant": "dm32",
       "version": "1.5.0",
       "built": "20261227082709"
+    },
+    {
+      "platform_code": 21298,
+      "revision": "S6-1.5.1",
+      "variant": "dm32",
+      "version": "1.5.1",
+      "built": "20261228032401"
     }
   ]
 }

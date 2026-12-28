@@ -28,7 +28,7 @@ GROUPS = {
                           "Battery Voltage Correction", "Temperature Correction"],
     "Buttons and Keypad": ["Side Button 1, Short Press", "Side Button 1, Long Press", "Side Button 1, Hold + Knob",
                            "Side Button 2, Short Press", "Side Button 2, Long Press", "Side Button 2, Hold + Knob",
-                           "* Key, Long Press", "# Key, Long Press", "Up/Down Keys, Short Press",
+                           "# Key, Long Press", "Up/Down Keys, Short Press",
                            "Up/Down Keys, Long Press", "Keypad Auto Lock", "Channel Knob When Locked",
                            "Key Long Press Time", "Key Repeat Time", "Channels Read Only"],
 }

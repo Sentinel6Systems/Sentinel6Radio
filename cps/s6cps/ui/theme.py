@@ -120,7 +120,7 @@ def stylesheet(c):
     QCheckBox::indicator:checked {{ background: {BRAND}; border-color: {BRAND}; }}
 
     QWidget#leftColumn {{ background: {CARD}; border-right: 1px solid {EDGE}; }}
-    QTreeWidget {{ background: {CARD}; border: none; padding: 8px 0;
+    QTreeWidget {{ background: {CARD}; border: none; padding: 8px 0 0 0;
                   outline: none; show-decoration-selected: 1; }}
     QTreeWidget::item {{ padding: 4px 4px; border: none; color: {DIM}; }}
     QTreeWidget::item:hover, QTreeWidget::branch:hover {{ background: {ALT}; }}

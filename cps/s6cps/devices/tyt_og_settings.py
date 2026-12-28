@@ -44,10 +44,14 @@ NEEDS = {"volume_color": "volume_indicator"}        # a setting with no effect w
 # firmware 1.3.19), then the Talk Permit Delay at 0x756A (firmware 1.3.20).
 # A byte that is not a valid value (0xFF in a codeplug that was never written) is the standard of its press.
 ADDR_BUTTONS = 0x7560
-_PRESS = [(0, "Unassigned"), (2, "Scan On/Off"), (3, "Talkaround On/Off"), (4, "Keypad Lock"), (5, "Display Mode"),
+_PRESS = [(0, "Unassigned"), (2, "Scan On/Off"), (3, "Talkaround On/Off"), (5, "Display Mode"),
           (7, "GPS On/Off"), (8, "VFO/Channel Mode"),
           (9, "Backlight")]     # firmware before UV390 1.5.2 reads 9 as the standard of the press
 PRESS_RESERVED = 6                                      # was VOX On/Off: the radio does nothing, as Unassigned
+# Keypad Lock is no choice: only a long press of the * key locks and unlocks, on every radio. A Write puts it at
+# ADDR_STAR_LONG. Each other press that has it is Unassigned, and a Write puts that in the radio.
+KEYPAD_LOCK = 4
+ADDR_STAR_LONG = ADDR_BUTTONS + 6
 _LONG = [_PRESS[0], (1, "Monitor")] + _PRESS[1:]       # Monitor: only a Long Press of a side button
 _KNOB = [(0, "Unassigned"), (1, "Zone"), (2, "TX Power")]
 KNOB_REMOVED = 3                                        # was Talkgroup: Unassigned now (rule C3c)
@@ -55,7 +59,7 @@ _UPDOWN_SHORT = [(0, "Unassigned"), (1, "Zone Up/Down")]
 UPDOWN_REMOVED = 2                                      # was Talkgroup / Squelch: reads as the standard, Zone Up/Down
 _UPDOWN_LONG = [(0, "Unassigned"), (1, "Squelch Up/Down")]           # repeats while the key is held
 BUTTON_STANDARD = {"sb1_short": 2, "sb1_long": 0, "sb2_short": 0, "sb2_long": 1, "sb1_knob": 2, "sb2_knob": 0,
-                   "star_long": 4, "hash_long": 0, "updown_short": 1, "updown_long": 1}
+                   "hash_long": 0, "updown_short": 1, "updown_long": 1}
 ADDR_TALK_PERMIT_DELAY = 0x756A
 _DELAYS = [(0, "0 ms"), (1, "250 ms"), (2, "500 ms"), (3, "750 ms"), (4, "1 s"), (5, "1.5 s")]
 STANDARD = dict(BUTTON_STANDARD, talk_permit_delay=0)       # a byte of the table that is not valid reads as this
@@ -184,7 +188,6 @@ FIELDS = (
     ("sb2_short", "Buttons and Keypad", "Side Button 2, Short Press", "table", ADDR_BUTTONS + 2, _PRESS),
     ("sb2_long", "Buttons and Keypad", "Side Button 2, Long Press", "table", ADDR_BUTTONS + 3, _LONG),
     ("sb2_knob", "Buttons and Keypad", "Side Button 2, Hold + Knob", "table", ADDR_BUTTONS + 5, _KNOB),
-    ("star_long", "Buttons and Keypad", "* Key, Long Press", "table", ADDR_BUTTONS + 6, _PRESS),
     ("hash_long", "Buttons and Keypad", "# Key, Long Press", "table", ADDR_BUTTONS + 7, _PRESS),
     ("updown_short", "Buttons and Keypad", "Up/Down Keys, Short Press", "table", ADDR_BUTTONS + 8, _UPDOWN_SHORT),
     ("updown_long", "Buttons and Keypad", "Up/Down Keys, Long Press", "table", ADDR_BUTTONS + 9, _UPDOWN_LONG),
@@ -375,13 +378,9 @@ HINTS = {
     'sb2_knob':
         'What the channel knob changes while you hold Side Button 2. Unassigned: the knob changes the channel. '
         'TX Power changes the Channel Power of the selected channel.',
-    'star_long':
-        'What a long press of the * key does, on the channel screen and on the VFO screen. Keypad Lock locks '
-        'the keypad only; the PTT button still works. To unlock, hold the key for 4 seconds. '
-        'With Unassigned, a long press gives an error tone.',
     'hash_long':
-        'What a long press of the # key does, on the channel screen and on the VFO screen. With Keypad Lock, '
-        'hold the key for 4 seconds to unlock. With Unassigned, a long press gives an error tone.',
+        'What a long press of the # key does, on the channel screen and on the VFO screen. '
+        'With Unassigned, a long press gives an error tone.',
     'updown_short':
         'What a short press of the Up key or the Down key does on the channel screen. Zone Up/Down selects the '
         'next or the previous zone.',
@@ -409,7 +408,7 @@ def _table_byte(name, values, byte):
     good = [v for v, _ in values]
     if byte == 1 and 1 not in good:             # Monitor where it is not possible: the radio reads Unassigned
         return 0
-    if byte == PRESS_RESERVED and values in (_PRESS, _LONG) or byte == KNOB_REMOVED and values is _KNOB:
+    if byte in (PRESS_RESERVED, KEYPAD_LOCK) and values in (_PRESS, _LONG) or byte == KNOB_REMOVED and values is _KNOB:
         return 0
     return byte if byte in good else STANDARD[name]
 
@@ -585,6 +584,7 @@ def apply_settings(settings, image):
             # The same function: the byte stays. Not where firmware before UV390 1.5.2 reads a talkgroup function:
             # a knob that is Unassigned (3, or an empty byte of Side Button 2), and the old Up/Down Short Press.
             old = (size is _KNOB and settings[name] == 0) or (size is _UPDOWN_SHORT and image[where] == UPDOWN_REMOVED)
+            old = old or (size in (_PRESS, _LONG) and image[where] == KEYPAD_LOCK)
             if old or settings[name] != _table_byte(name, size, image[where]):
                 out[where] = settings[name]
         elif kind == "choice":
@@ -595,6 +595,7 @@ def apply_settings(settings, image):
         elif settings[name] != _text(image[where:where + size]):        # the same text: the bytes stay
             out[where:where + size] = settings[name].encode("ascii").ljust(size, b"\xff")
     out[ADDR:ADDR + SIZE] = record
+    out[ADDR_STAR_LONG] = KEYPAD_LOCK
     return bytes(out)
 
 

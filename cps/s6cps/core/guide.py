@@ -3,13 +3,25 @@
 """The User Guide: one Markdown file, data/guide/USER-GUIDE.md. The Help window
 shows one topic at a time; a topic is a part that starts with a "## " heading."""
 
+import html as _html
+import re as _re
 from pathlib import Path
 
 PATH = Path(__file__).resolve().parent.parent / "data" / "guide" / "USER-GUIDE.md"
+PICTURE = _re.compile(r"!\[([^\]]*)\]\(pictures/(\w+)-day\.png\)")          # a line with only a picture; its night one is beside it
 
 
 def text(path=None):
     return Path(path or PATH).read_text(encoding="utf-8")
+
+
+def pictures(markdown):
+    """The names of the pictures in a topic."""
+    return [m.group(2) for m in map(PICTURE.fullmatch, markdown.splitlines()) if m]
+
+
+def picture_file(name, night):
+    return PATH.parent / "pictures" / ("%s-%s.png" % (name, "night" if night else "day"))
 
 
 def topics(source=None):
@@ -29,9 +41,6 @@ def topics(source=None):
 
 
 # -- a topic as a page in the look of the window ---------------------------------
-
-import html as _html
-import re as _re
 
 NOTICES = {"WARNING:": "RED", "CAUTION:": "AMBER", "NOTE:": "BLUE"}
 
@@ -67,7 +76,8 @@ def _table(rows, c):
 
 def html(markdown, c):
     """One topic as HTML for a QTextBrowser. `c`: the colors of the window (ui/theme.py).
-    Knows only what the guide uses: headings, paragraphs, bold, tables, lists with one inner level."""
+    Knows only what the guide uses: headings, paragraphs, bold, tables, lists with one inner level, and
+    pictures: the window gives the picture for the name in `src`."""
     lines, out, i = markdown.splitlines(), [], 0
     para = 'style="margin-top:0; margin-bottom:9px; color:%s;"' % c["DIM"]
     item = 'style="margin-bottom:5px; color:%s;"' % c["DIM"]
@@ -82,6 +92,10 @@ def html(markdown, c):
         elif line.startswith("## "):
             out.append('<p style="font-size:8pt; font-weight:600; color:%s; margin-top:18px; margin-bottom:8px;">%s</p>'
                        % (c["MUTED"], _html.escape(line[3:].upper(), quote=False)))
+            i += 1
+        elif PICTURE.fullmatch(line):
+            alt, name = PICTURE.fullmatch(line).groups()
+            out.append('<p style="margin-top:4px; margin-bottom:14px;"><img src="%s" alt="%s"></p>' % (name, alt))
             i += 1
         elif line.startswith("|"):
             rows = []

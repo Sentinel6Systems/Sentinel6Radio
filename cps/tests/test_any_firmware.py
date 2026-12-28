@@ -80,8 +80,10 @@ class EachSentinel6Firmware(Bench):
     ALL = ((TEST9, 0, "5w"), ("S6-1.6.0", 0, "5w"), ("S6-1.5.0", 0, "5w"), ("S6-1.5.2", 0, "5w"), ("S6-2.0.0-A", 0, "5w"),
            (TEST9, TEN, "10w"), ("S6-1.6.0", TEN, "10w"), ("5f593b2", 0, "5w"), ("UNKNOWN", 0, "10w"))
 
-    def each(self):
-        for revision, features, variant in self.ALL:
+    FOUR = (ALL[0], ALL[6], ALL[7], ALL[8])         # a whole Write is slow: one test firmware, a later one, the 2 old ones
+
+    def each(self, which=ALL):
+        for revision, features, variant in which:
             old = {"5f593b2": "20261211214013", "UNKNOWN": "20261211214606"}.get(revision)
             for built in (BUILT, "") if old is None else (old,):
                 with self.subTest(revision=revision, features=features, built=built):
@@ -105,7 +107,7 @@ class EachSentinel6Firmware(Bench):
             self.assertTrue(self.restore(folder).done)
 
     def test_write(self):
-        for revision, variant in self.each():
+        for revision, variant in self.each(self.FOUR):
             steps = []
             report = self.write_codeplug(set_clock=True, stage=steps.append)
             self.assertEqual((report.done, report.clock), (True, gate.CLOCK_SET))

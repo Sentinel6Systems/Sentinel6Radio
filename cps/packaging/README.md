@@ -5,33 +5,34 @@ The result is one file that runs with no installation of Python or Qt:
 - Linux: `Sentinel6-CPS-<version>-x86_64.AppImage`
 - Windows: `Sentinel6-CPS-<version>.exe` (it must be built on Windows; 1.5.0 was built and started on Windows 10 (Tiny10 23H2))
 
-After a build, copy the finished file to the folder `build` of the project. Keep only the newest file
-for each system there. Git ignores this folder.
+The folders of the work are deleted when a build is good. After a fault they stay, so that you can look at them.
 
 ## The firmware in the program
 
 A program for a release holds one signed update package for each Radio Type: the same files as on the Releases page.
 Copy them to `s6cps/data/firmware` and give the folder with the files for the Releases page in `S6_RELEASE`.
+`packaging/build-source.sh` makes such a source folder: `~/s6-build/cps/source`. Delete it after the build.
 `release_firmware.py` compares them, and the build stops if one is missing, is there two times, or is a different file.
 A build with no update packages needs no `S6_RELEASE`: that program has no firmware in its list.
 
 ## Linux AppImage
 
-All work is done in `~/build-s6cps`, not in the project folder (the project folder is synced).
-The build script installs nothing. In its last step appimagetool gets one file from the Internet,
-the start part of the AppImage (`runtime-x86_64` from github.com/AppImage/type2-runtime), at each build. To build
-with no Internet, give a copy of that file in `S6_RUNTIME`. Do the 4 preparations one time.
+All work is done in `~/s6-build/cps`, not in the project folder (the project folder is synced). The tools are in
+`~/s6-build/tools`. `S6_BUILD` and `S6_TOOLS` name other folders.
+The build script installs nothing. The start part of the AppImage is the file `runtime-x86_64`
+(from github.com/AppImage/type2-runtime) in the tools folder. If it is not there, appimagetool gets it from the
+Internet at each build. Do the 4 preparations one time.
 
 1. The system packages for a Python environment, and the display library that Qt 6.5 and newer
    needs (needs sudo). The build puts the library in the AppImage; without it on the build machine
    the AppImage does not start ("Could not load the Qt platform plugin xcb"):
    `sudo apt install python3-venv python3-pip libxcb-cursor0`
 2. The Python environment:
-   `python3 -m venv ~/build-s6cps/venv`
+   `python3 -m venv ~/s6-build/tools/cps-python`
 3. The packages in it (from PyPI):
-   `~/build-s6cps/venv/bin/pip install pyinstaller "PySide6-Essentials>=6.6" pyserial pyusb`
+   `~/s6-build/tools/cps-python/bin/pip install pyinstaller "PySide6-Essentials>=6.6" pyserial pyusb`
 4. appimagetool (from the AppImage project on GitHub), saved as
-   `~/build-s6cps/appimagetool-x86_64.AppImage`:
+   `~/s6-build/tools/appimagetool-x86_64.AppImage`:
    https://github.com/AppImage/appimagetool/releases
 
 Then, for each build:
@@ -50,8 +51,9 @@ Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36 and all newer systems:
     sh packaging/linux/build-appimage-compat.sh
 
 It needs docker and the appimagetool of preparation 4; it does not use the Python environment of
-preparations 1 to 3. The first run gets the Ubuntu image and the packages from the Internet
-(`packaging/linux/Dockerfile`). The result has the same name and replaces a build of this machine.
+preparations 1 to 3. The first run makes the build system: it gets the Ubuntu image and the packages from the Internet
+(`packaging/linux/Dockerfile`). The next builds need no Internet.
+The result has the same name and replaces a build of this machine.
 
 ### The file picker
 
@@ -71,19 +73,22 @@ The file `packaging/linux/70-sentinel6.rules` is that rule. The User Guide has t
 
 ## Windows .exe
 
-All work is done in `%USERPROFILE%\build-s6cps`. Do the 3 preparations one time,
+All work is done in `%USERPROFILE%\s6-build\cps`. Do the 3 preparations one time,
 on the Windows computer.
 
 1. Python 3.12 (64-bit) from python.org.
 2. The Python environment:
-   `py -m venv %USERPROFILE%\build-s6cps\venv`
+   `py -m venv %USERPROFILE%\s6-build\tools\cps-python`
 3. The packages in it (from PyPI). `libusb-package` contains libusb-1.0.dll; `pillow` makes the
    icon of the .exe from the PNG:
-   `%USERPROFILE%\build-s6cps\venv\Scripts\pip install pyinstaller "PySide6-Essentials>=6.6" pyserial pyusb libusb-package pillow`
+   `%USERPROFILE%\s6-build\tools\cps-python\Scripts\pip install pyinstaller "PySide6-Essentials>=6.6" pyserial pyusb libusb-package pillow`
 
 Then, for each build, in the folder `s6cps` of the project:
 
     packaging\windows\build-exe.bat
+
+For a Windows virtual machine, `packaging/windows/make-disk.sh` makes a disk with the source and `BUILD.bat`, and an
+empty disk for the finished program. It makes both again for each build, and deletes them after it (`--get`).
 
 ### On the computer that runs the .exe
 
@@ -108,4 +113,4 @@ It needs the signature file of the newer program beside it on the Releases page:
 | pyusb | BSD 3-Clause |
 | libusb | LGPL v2.1 |
 | PyInstaller start code | GPL with an exception that permits any program |
-| OpenGD77 fonts (radio_fonts.py) | OpenGD77 licence: BSD 3-clause with a clause that forbids commercial use |
+| Sentinel6 Mono, made from Terminus Font (radio_fonts.py) | SIL Open Font License 1.1 |

@@ -261,6 +261,33 @@ class FirmwareList(unittest.TestCase):
             rs.fetch("http://example.com/Sentinel6-UV390-1.3.3-5w.s6fw", 100)
         self.assertIn("is not an https address", str(e.exception))
 
+    def test_a_second_build_of_the_same_version(self):
+        """A release gets new files with the same names and versions: the program that holds the first build
+        finds the second one, both are in the list, and the new one is first. Nothing is mixed."""
+        old = make(self.included, "1.5.2", "5w", built="20261227064351")
+        new = make(self.other, "1.5.2", "5w", built="20261228000000", fill=2)
+        url = "https://github.com/Sentinel6Systems/Sentinel6Radio/releases/download/v/" + new.name
+        page = [{"tag_name": "v", "assets": [{"name": new.name, "size": new.stat().st_size, "browser_download_url": url,
+                                             "digest": "sha256:" + sha(new)}]}]
+        get = lambda asked, most: json.dumps(page).encode() if asked == API else new.read_bytes()
+        found = firmware.available(self.items(), get=get, sources=GITHUB)
+        self.assertEqual([(e["version"], e["sha256"]) for e in found], [("1.5.2", sha(new))])
+        item = firmware.get(found[0], added=self.added, get=get, sources=GITHUB)
+        self.assertEqual((item.sha256, item.package.manifest["built"]), (sha(new), "20261228000000"))
+        self.assertEqual([i.sha256 for i in self.items("5w")], [sha(new), sha(old)])
+        self.assertEqual(firmware.available(self.items(), get=get, sources=GITHUB), [])
+        radio = SimpleNamespace(firmware_version="1.5.2", firmware_built="20261227064351")
+        self.assertEqual([r[0] for r in words.firmware_rows(self.items(), radio)], ["1.5.2", "1.5.2  (on the radio)"])
+        # The new program holds the new build; the user has the first one from a file.
+        for path in (old, new):
+            path.replace(self.other / ("swap-" + path.name if path == old else path.name))
+        for folder in (self.included, self.added):
+            for path in folder.iterdir():
+                path.unlink()
+        (self.included / new.name).write_bytes(new.read_bytes())
+        firmware.import_file(self.other / ("swap-" + old.name), added=self.added)
+        self.assertEqual([(i.sha256 == sha(new), i.included) for i in self.items()], [(True, True), (False, False)])
+
     def test_the_words_for_new_firmware(self):
         headline, text, go = words.firmware_found([{"version": "1.3.3", "variant": "10w"}])
         self.assertEqual((headline, go), ("Get the new firmware?", "Get Firmware"))

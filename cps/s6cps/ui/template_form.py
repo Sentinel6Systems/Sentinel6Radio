@@ -277,7 +277,7 @@ def scan_cleanup(lists):
     said = []
     for z in lists["zones"]:
         value = z.get("p1")
-        if value in (None, cp.SCAN_NONE, cp.SCAN_SELECTED) or value in z["channels"]:
+        if not tp.p1_outside(z):
             continue
         z["p1"] = cp.SCAN_SELECTED
         said.append("Channel %s is not in zone %d now. P1 of zone %d is now Selected Channel."

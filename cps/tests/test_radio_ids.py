@@ -34,7 +34,8 @@ def fixed(*values):
 
 
 class Pick(unittest.TestCase):
-    def test_the_pick_is_in_the_range_and_skips_what_is_taken(self):
+    def test_the_pick(self):
+        # the pick is in the range and skips what is taken
         radios = {"u1": {"radio_id": ri.PICK_FIRST}, "u2": {"radio_id": 1234, "new_radio_id": ri.PICK_FIRST + 1}}
         found = ri.Known()
         found.add_contact(ri.PICK_FIRST + 2, "made-up contact")
@@ -43,8 +44,7 @@ class Pick(unittest.TestCase):
         number = ri.pick({}, ri.Known())                                      # the real random source
         self.assertTrue(ri.PICK_FIRST <= number <= ri.PICK_LAST)
         self.assertLessEqual(len(str(number)), 7)
-
-    def test_a_nearly_full_range_takes_the_first_free_number(self):
+        # a nearly full range takes the first free number
         found = ri.Known()
         found.radio_ids.update(range(ri.PICK_FIRST, ri.PICK_FIRST + 10))
         self.assertEqual(ri.pick({}, found, lambda n: 0), ri.PICK_FIRST + 10)
@@ -78,29 +78,33 @@ class Change(unittest.TestCase):
     def change(self, tpl=None, unit="u1", present=4440001, found=None):
         return ri.change_of(self.tpl if tpl is None else tpl, unit, present, self.radios, found or ri.Known())
 
-    def test_no_change_no_question(self):
+    def test_no_change(self):
+        # no change no question
         self.assertIsNone(self.change({"radio": {"radio_id": 4440001, "alias": "ONE", "write": True}}))
         self.assertIsNone(self.change({"radio": {"radio_id": 4440005, "alias": "ONE", "write": False}}))
         self.assertIsNone(self.change({}))
+        # no factory data no change
+        with self.assertRaises(ri.RadioIdError) as e:
+            self.change(unit=None)
+        self.assertEqual(str(e.exception), "This radio's factory data can't be read, so its Radio ID can't be "
+                                           "changed. No data was written to the radio.")
 
     def test_the_question(self):
+        # the question
         change = self.change()
         self.assertEqual(change.question(), "Change the Radio ID of radio ONE from 4440001 to 4440005?")
         self.assertEqual((change.lines, change.alias), ([], True))
         change = self.change(present=None)
         self.assertEqual(change.question(), "Give radio ONE the Radio ID 4440005?")
-
-    def test_a_radio_id_of_another_profile_is_permitted(self):
+        # a radio id of another profile is permitted
         # One person can have more than one radio with the same Radio ID.
         for number in (4440002, 8000077):                                    # its present ID and its new one
             tpl = {"radio": {"radio_id": number, "alias": "ONE", "write": True}}
             self.assertEqual(self.change(tpl).new, number)
-
-    def test_no_factory_data_no_change(self):
-        with self.assertRaises(ri.RadioIdError) as e:
-            self.change(unit=None)
-        self.assertEqual(str(e.exception), "This radio's factory data can't be read, so its Radio ID can't be "
-                                           "changed. No data was written to the radio.")
+        # the new radio id of the profile
+        change = ri.change_of({}, "u2", 4440002, self.radios, ri.Known())
+        self.assertEqual((change.old, change.new, change.alias), (4440002, 8000077, False))
+        self.assertEqual(change.question(), "Change the Radio ID of radio TWO from 4440002 to 8000077?")
 
     def test_the_lines_of_the_question(self):
         found = ri.Known()
@@ -113,11 +117,6 @@ class Change(unittest.TestCase):
         self.assertEqual(lines[-1], "Radio ID 4440005 is also the number of 2 more contacts.")
         tpl = {"radio": {"radio_id": 12345678, "alias": "ONE", "write": True}}
         self.assertEqual(self.change(tpl).lines, ["Radio ID 12345678 has more than 7 digits. May fail on P25."])
-
-    def test_the_new_radio_id_of_the_profile(self):
-        change = ri.change_of({}, "u2", 4440002, self.radios, ri.Known())
-        self.assertEqual((change.old, change.new, change.alias), (4440002, 8000077, False))
-        self.assertEqual(change.question(), "Change the Radio ID of radio TWO from 4440002 to 8000077?")
 
     def test_two_profiles_with_one_radio_id(self):
         self.radios["u3"] = {"label": "THREE", "radio_id": 4440001}
@@ -162,11 +161,15 @@ class WriteWithRadioId(Home):
         return model.Identity(unit=UNIT, radio_id=self.present)
 
     def test_a_change_without_the_yes_is_not_written(self):
+        # a change without the yes is not written
         tpl = dict(copy.deepcopy(self.template), radio={"radio_id": 4440005, "alias": "A", "write": True})
         with self.assertRaises(actions.ActionError) as e:
             actions.write_connected(True, tpl=tpl, radios=self.radios, **self.options())
         self.assertEqual(str(e.exception), ri.NOT_CHANGED)
         self.assertEqual(self.writes_sent(), [])
+        # the radio id of another radio is permitted
+        tpl = dict(copy.deepcopy(self.template), radio={"radio_id": 4440002, "alias": "A", "write": True})
+        self.assertEqual(actions.radio_id_change(tpl, self.ident()).new, 4440002)     # permitted
 
     def test_the_confirmed_change_is_written(self):
         tpl = dict(copy.deepcopy(self.template), radio={"radio_id": 4440005, "alias": "A5", "write": True})
@@ -187,7 +190,8 @@ class WriteWithRadioId(Home):
         self.assertIn("The radio has no Radio ID (the radio holds ffffffff).", str(e.exception))
         self.assertEqual(self.writes_sent(), [])
 
-    def test_the_reserved_radio_ids_are_refused(self):
+    def test_a_radio_id_that_is_not_correct_is_refused(self):
+        # the reserved radio ids are refused
         from s6cps.devices import tyt_og_template as tp
         for number in (0, 16776416, 16777215):                               # 0, and the all-call and system addresses
             radio = {"radio_id": number, "alias": "A", "write": True}
@@ -197,9 +201,7 @@ class WriteWithRadioId(Home):
                 actions.write_connected(True, tpl=tpl, radios=self.radios, **self.options())
         self.assertEqual(self.writes_sent(), [])
         self.assertEqual(tp.radio_problems({"radio_id": 16776415, "alias": "A", "write": True}), [])
-
-    def test_an_empty_radio_id_field(self):
-        from s6cps.devices import tyt_og_template as tp
+        # an empty radio id field
         for empty in (None, ""):
             radio = {"radio_id": empty, "alias": "A", "write": True}
             self.assertEqual(tp.radio_problems(radio), ["Enter a Radio ID."])
@@ -211,10 +213,6 @@ class WriteWithRadioId(Home):
         self.assertEqual(tp.radio_problems({"radio_id": None, "alias": "A", "write": False}), [])   # the option is off
         self.assertEqual(tp.radio_problems({"radio_id": "x", "alias": "A", "write": True}),
                          ["The Radio ID must be a number from 1 to 16776415."])
-
-    def test_the_radio_id_of_another_radio_is_permitted(self):
-        tpl = dict(copy.deepcopy(self.template), radio={"radio_id": 4440002, "alias": "A", "write": True})
-        self.assertEqual(actions.radio_id_change(tpl, self.ident()).new, 4440002)     # permitted
 
     def test_another_radio_connected_after_the_yes(self):
         tpl = dict(copy.deepcopy(self.template), radio={"radio_id": 4440005, "alias": "A", "write": True})

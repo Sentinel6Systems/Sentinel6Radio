@@ -22,17 +22,16 @@ APPROVED = ["No.", "Name", "Type", "RX (MHz)", "TX (MHz)", "CC", "TS", "Contact"
 
 
 class Titles(unittest.TestCase):
-    def test_the_short_titles(self):
+    def test_titles(self):
+        # the short titles
         self.assertEqual([form.CHANNEL_TITLES[c][0] for c in form.CHANNEL_COLUMNS], APPROVED)
-
-    def test_the_hover_text_is_the_full_name(self):
+        # the hover text is the full name
         for column in form.CHANNEL_COLUMNS[1:]:
             self.assertTrue(form.CHANNEL_TITLES[column][1].startswith(column.split(" (")[0]), column)
         self.assertEqual(form.CHANNEL_TITLES["No."], ("No.", "Channel Number"))
         self.assertEqual(form.CHANNEL_TITLES["Zone Scan Skip"], ("Zone Skip", "Zone Scan Skip"))
         self.assertEqual(form.CHANNEL_TITLES["Encryption"], ("Key", "Encryption"))
-
-    def test_the_first_three_columns_stay(self):
+        # the first three columns stay
         self.assertEqual(form.CHANNEL_COLUMNS[:form.CHANNEL_FROZEN], ["No.", "Channel Name", "Channel Type"])
 
 
@@ -58,7 +57,8 @@ class Table(unittest.TestCase):
         self.t.show()
         self.addCleanup(self.t.deleteLater)
 
-    def test_the_frozen_columns_share_the_list(self):
+    def test_the_frozen_columns(self):
+        # the frozen columns share the list
         f, t = self.frozen, self.t
         self.assertIs(t.frozen, f)
         self.assertIs(f.model(), t.model())
@@ -68,18 +68,17 @@ class Table(unittest.TestCase):
                          [False] * 3 + [True] * (t.columnCount() - 3))
         t.selectRow(1)
         self.assertEqual(f.selectionModel().selectedRows()[0].row(), 1)
-
-    def test_the_widths_follow_the_list(self):
+        # the widths follow the list
         self.frozen.fit()
         self.assertEqual([self.frozen.columnWidth(c) for c in range(3)], [self.t.columnWidth(c) for c in range(3)])
         self.assertEqual(self.frozen.width(), sum(self.t.columnWidth(c) for c in range(3)) + 1)
 
-    def test_no_column_takes_the_spare_width(self):
+    def test_the_widths(self):
+        # no column takes the spare width
         head = self.t.horizontalHeader()
         modes = {head.sectionResizeMode(c) for c in range(self.t.columnCount())}
         self.assertEqual(modes, {self.widgets.QtWidgets.QHeaderView.ResizeMode.ResizeToContents})
-
-    def test_the_type_column_is_the_badge_only(self):
+        # the type column is the badge only
         column = form.CHANNEL_COLUMNS.index("Channel Type")
         option = self.widgets.QtWidgets.QStyleOptionViewItem()
         option.font = self.t.font()
@@ -162,7 +161,8 @@ class ToneLists(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         return window
 
-    def test_the_channel_window(self):
+    def test_the_window_and_the_cells(self):
+        # the channel window
         window = self.window(self.entry)
         for box, field in ((window.rx_tone, "rx_tone"), (window.tx_tone, "tx_tone")):
             self.assertIsInstance(box, self.combo_class)
@@ -174,6 +174,9 @@ class ToneLists(unittest.TestCase):
             box.setCurrentText("None")
             self.assertIsNone(window.read()[field])
             box.setCurrentText(tp.cp.squelch_text(self.entry[field]))
+        # the cells
+        for column in ("RX Tone", "TX Tone"):
+            self.assertEqual(form.cell_choices(self.lists, self.entry, column), form.TONES)
 
     def test_a_tone_that_is_not_in_the_list(self):
         window = self.window(dict(self.entry, rx_tone="150.0 Hz", tx_tone="DCS 345N"))
@@ -182,10 +185,6 @@ class ToneLists(unittest.TestCase):
         window.type.setCurrentText("DMR")
         window.type.setCurrentText("FM")
         self.assertEqual((window.read()["rx_tone"], window.read()["tx_tone"]), ("150.0 Hz", "DCS 345N"))
-
-    def test_the_cells(self):
-        for column in ("RX Tone", "TX Tone"):
-            self.assertEqual(form.cell_choices(self.lists, self.entry, column), form.TONES)
 
 
 class OtherLists(unittest.TestCase):

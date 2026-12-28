@@ -306,9 +306,124 @@ The radio resets. It has the new settings.
 
 **NOTE:** If the option is off, a Write keeps the settings that the radio has. The option is one option for all seven groups. It goes off after each Write and each Read.
 
+## The Screens of the Radio
+
+The UV390 and the DM32 show the same items, with the same names and colors. All names, numbers and positions in the pictures are examples.
+
+In this guide, the **Menu** key is the left key below the screen. The **Back** key is the right key.
+
+### The Channel Screen
+
+The radio shows this screen when you use the programmed channels.
+
+![The channel screen](pictures/home-day.png)
+
+At the top, from left to right:
+
+| Item | What it tells you |
+|---|---|
+| **Antenna** | Grey: no signal. Green with a down arrow: the radio receives. Red with an up arrow: the radio transmits. |
+| **FM**, **DMR**, **SPDR** or **SPDR+** | The protocol of the channel. See "Radio Protocols". |
+| **Arrow between two lines** | One arrowhead: the radio receives and transmits on the same frequency. Two arrowheads: it uses two frequencies, as for a repeater. |
+| **Satellite** | **GPS** is on. Green: the radio has a position fix. Grey: it has no position fix. |
+| **Battery** | The charge of the battery. |
+
+Below it:
+
+| Item | What it tells you |
+|---|---|
+| **Large text** | The name of the channel. |
+| **Frequency** | The RX Frequency. When you transmit, the TX Frequency in red. |
+| **Power** | The Channel Power, for example HI. |
+| **Zone name** | The selected zone. |
+| **CH 2/16** | The selected channel is number 2 of the 16 channels in the zone. |
+| **Bar** | How strong the received signal is. Grey is noise and green is the signal. The marks are S1, S3, S5, S7 and S9. |
+
+More items come at the top when you use their function: a padlock for a locked keypad, a **Z** with an arrow for a scan, **T** for Talkaround and **M** for Monitor.
+
+When you transmit, a key shows that your call is encrypted. A key with a line through it shows that your call is not encrypted.
+
+### The VFO Screen
+
+In VFO mode, you type a frequency on the radio. You do not need a programmed channel.
+
+![The VFO screen](pictures/vfo-day.png)
+
+| Item | What it tells you |
+|---|---|
+| **VFO** | The radio is in VFO mode. |
+| **DIRECT** or **DUPLEX** | DIRECT: the radio receives and transmits on the same frequency. DUPLEX: the difference between the two frequencies. |
+| **Large number** | The RX Frequency in MHz. |
+| **Line below it** | FM: the tone and the bandwidth. Digital: the Color Code (CC), the Time Slot (TS) and who you call. |
+| **STEP** | How much one step of the channel knob changes the frequency. |
+
+To open this screen, press the **Menu** key and select **Radio Setup**, then **VFO**. A button with the function **VFO/Channel Mode** opens it too. See "Buttons and Keypad". To go back to the channel screen, press the **Back** key.
+
+To change the frequency, type its digits or turn the channel knob.
+
+### A Call with a Position
+
+When you receive a digital call, the radio shows who calls. If the caller sends a position, the radio also shows where the caller is.
+
+![A call with a position](pictures/callposition-day.png)
+
+| Item | What it tells you |
+|---|---|
+| **CALL** or **PRIVATE** | A call to a group, or a Private Call to you. |
+| **Key** | A key: the call is encrypted, and the radio decrypts it. A red key with a line through it: the call is not encrypted, or the radio cannot decrypt it. |
+| **Large text** | The name of the caller. If the radio does not know the name, it shows the Radio ID here. |
+| **ID** | The Radio ID of the caller. |
+| **First line below the ID** | The position of the caller, in the **Coordinate Format** that you selected. |
+| **Distance**, for example 1.7 km | How far the caller is from you. |
+| **Bearing**, for example 315°T NW | The direction from you to the caller. **T** is true north, **M** is magnetic north and **G** is grid north. |
+
+The distance and the bearing need a position fix in both radios. If one of them has none, the radio shows "---".
+
+On an SPDR channel, the radio shows "Location Pending" until the position comes. "Caller: No Fix" means that the radio of the caller has no position fix.
+
+"Radio Protocols" tells when a radio sends its position. You select the units, the **Coordinate Format** and the **Bearing** in the **Time and Location** view.
+
+### Location Info
+
+Location Info shows your own position, your course and your speed. **GPS** must be on.
+
+**Procedure:**
+
+1. Press the **Menu** key.
+2. Select **Location Setup**, then **Location Info**.
+3. Press the Up key or the Down key to change between the two pages.
+4. Press the **Back** key to close Location Info.
+
+Page 1 shows your position:
+
+![Location Info, page 1](pictures/location1-day.png)
+
+| Item | What it tells you |
+|---|---|
+| **Decimal Degrees** | The **Coordinate Format** of the position. It can also be MGRS, UTM or DMS. |
+| **3D Fix** or **2D Fix** | The radio has a position fix. A 2D Fix has no altitude. With "No Fix", the radio does not know its position. |
+| **Two large lines** | Your position. |
+| **Six characters at the lower left** | Your position as a Maidenhead locator. |
+| **+/-** | The accuracy of the position. |
+| **Eight bars** | The strongest satellites, with the number of each one. A higher bar is a stronger signal. |
+
+Page 2 shows how you move:
+
+![Location Info, page 2](pictures/location2-day.png)
+
+| Item | What it tells you |
+|---|---|
+| **Now** | Your course and speed at this moment. When you stop, the course is "---". |
+| **Last 5 min** | Your course and speed in a straight line from the place where you were then. The time grows to 30 minutes in steps of 5. |
+| **Course** | The direction in which you move. The letter is the same as for a bearing. |
+| **Altitude** | Your height above sea level. |
+| **Accuracy** | The accuracy of the position. |
+
+In the first 5 minutes, **Last 5 min** shows "---". Without a position fix, all items show "---".
+
 ## Buttons and Keypad
 
-The **Buttons and Keypad** view sets what the two side buttons, the * key, the # key and the Up/Down keys of the radio do.
+The **Buttons and Keypad** view sets what the two side buttons, the # key and the Up/Down keys of the radio do.
 
 Side Button 1 is the upper side button. Side Button 2 is the lower side button.
 
@@ -326,7 +441,6 @@ Side Button 1 is the upper side button. Side Button 2 is the lower side button.
 | **Monitor** | Opens the squelch while you hold the button. Only for a Long Press of a side button. |
 | **Scan On/Off** | Starts or stops the scan. |
 | **Talkaround On/Off** | Sets or removes Talkaround. |
-| **Keypad Lock** | Locks the keypad. The PTT button still operates. To unlock, hold the * key or the # key for 4 seconds. A side button unlocks with the same press. |
 | **Display Mode** | Changes between the day display and the night display. |
 | **GPS On/Off** | Turns the GPS on or off. |
 | **VFO/Channel Mode** | Changes from channel mode to VFO mode, and back. During a scan, the press pauses the scan. |
@@ -334,7 +448,7 @@ Side Button 1 is the upper side button. Side Button 2 is the lower side button.
 | **Zone Up/Down** | Selects the next zone (Up) or the previous zone (Down). Only for a Short Press of the Up/Down keys. |
 | **Squelch Up/Down** | On an analog channel, changes the squelch one step at a time while you hold the key. Only for a Long Press of the Up/Down keys. |
 
-**NOTE:** The * key and the # key do their Long Press function on the channel screen and on the VFO screen. With Unassigned, a long press gives an error tone.
+**NOTE:** A long press of the * key always locks the keypad. The PTT button still operates. To unlock, hold the * key for 4 seconds. The # key does its Long Press function on the channel screen and on the VFO screen. With Unassigned, a long press gives an error tone.
 
 ### Functions of Hold + Knob
 
@@ -370,10 +484,141 @@ A radio that was never programmed with buttons uses these functions.
 | Side Button 1, Short Press | Scan On/Off |
 | Side Button 1, Hold + Knob | TX Power |
 | Side Button 2, Long Press | Monitor |
-| * Key, Long Press | Keypad Lock |
 | Up/Down Keys, Short Press | Zone Up/Down |
 | Up/Down Keys, Long Press | Squelch Up/Down |
 | All other presses | Unassigned |
+
+## Radio Protocols
+
+A radio protocol is how the radio sends your voice. The Sentinel6 firmware has four: FM, DMR, SPDR and SPDR+. You select the protocol of a channel with the **Channel Type** and, for SPDR+, the **SPDR Rate**.
+
+| Use | When |
+|---|---|
+| **FM** | To talk with analog radios. |
+| **DMR** | To talk with DMR radios of other makers. |
+| **SPDR** | For a call that is always encrypted. The standard SPDR Rate, 1600, is for a weak signal and for a repeater that other persons use too. |
+| **SPDR+** | For an encrypted call with the clearest voice of the SPDR Rates. The signal must be good and both time slots must be free. |
+
+Each part below has a picture of one call. All pictures start when the radio starts to transmit, and all have the same time line. Each small block is 0.06 seconds.
+
+In all four protocols, wait for the talk permit tone, and then talk. When you release the PTT button, the microphone goes off immediately.
+
+### FM
+
+FM is analog voice. The radio transmits all the time while you talk. All analog radios on the frequency can receive the call.
+
+![FM](pictures/fm-day.png)
+
+| Part | What it does |
+|---|---|
+| **Signal** | The radio transmits. The microphone is off, so the other radios receive silence. |
+| **Voice** | Your voice. |
+| **TX Tone** | A CTCSS tone or a DCS code below your voice, if the channel has one. It opens the speakers of the radios that wait for it. |
+
+A tone or a code only selects which calls you hear. It does not encrypt the voice.
+
+| Channel setting | For FM |
+|---|---|
+| **RX Frequency**, **TX Frequency** | The same frequency for a call from radio to radio. Two different frequencies for a repeater. |
+| **Bandwidth** | The same in all the radios: 12.5 or 25 kHz. |
+| **TX Tone** | The tone that the repeater or the other radios wait for. |
+| **RX Tone** | The tone that the other radios or the repeater send. With None, you hear all signals on the frequency. |
+| **Squelch** | How strong a signal must be to open the speaker. |
+
+### DMR
+
+DMR is digital voice that radios of many makers use. One frequency has two time slots, and a call uses one of them. The radio shows who calls. A channel with a key encrypts the voice.
+
+![DMR](pictures/dmr-day.png)
+
+| Part | What it does |
+|---|---|
+| **Call** | Tells the other radios who calls and who is called. |
+| **Key** | Only on a channel with a key. Tells the other radios how to start the decryption. It does not contain your key. |
+| **Silent voice** | Voice blocks without sound, while the microphone is off. |
+| **Voice** | Your voice. On a channel with a key, it is encrypted. |
+| **End** | Tells the other radios that the voice is completed. |
+
+On a channel without a key there is no **Key** block. The voice blocks then start 0.06 seconds sooner. The microphone goes on at the same time.
+
+If **GPS** is on and **Send Position on DMR** is on, the radio sends your position when you transmit on a DMR channel. The position has no block of its own: it goes out together with the voice. This position is not encrypted, also on a channel with a key. To keep your position private on DMR, set **Send Position on DMR** to off.
+
+| Channel setting | For DMR |
+|---|---|
+| **Color Code** | The same as the repeater or the other radios. |
+| **Time Slot** | The same in all the radios: 1 or 2. |
+| **Contact** | Who you call: a talkgroup (Group Call), one person (Private Call) or All Call. |
+| **RX Group List** | More talkgroups that you hear on this channel. |
+| **Encryption** | Off, or a key. All the radios must have the same key in the same key number. |
+
+### SPDR
+
+SPDR (Secure Private Digital Radio) is the private digital voice mode of the Sentinel6 firmware. It is always encrypted, so an SPDR channel must have a key. A radio can receive it only if its firmware has SPDR. The source is published, so other firmware can add it.
+
+![SPDR](pictures/spdr-day.png)
+
+| Part | What it does |
+|---|---|
+| **Call** | Tells the other radios who calls and who is called. It is encrypted. |
+| **Key** | Tells the other radios how to start the decryption. It does not contain your key. |
+| **Location** | Your position, encrypted. It is sent before the voice and again after the voice. |
+| **Voice** | Your voice, encrypted. |
+| **End** | Tells the other radios that the voice is completed. |
+
+The radio sends **Call** and **Key** more than once. If a radio misses one of them, it can still open the call.
+
+If GPS is off, the radio sends **Call** and **Key** again in the place of the first **Location**. The start takes the same time. The last **Location** is not sent.
+
+| Channel setting | For SPDR |
+|---|---|
+| **Encryption** | Key 1 to Key 12. All the radios must have the same key. |
+| **SPDR Rate** | The voice data rate, in bits per second: 2400, 1600 or 1200. The standard is 1600. It sets only how the radio sends. A radio plays all the rates. |
+| **Color Code**, **Time Slot**, **Contact**, **RX Group List** | The same as for DMR. |
+
+Do not use SPDR or SPDR+ on a repeater that is linked to other repeaters.
+
+### SPDR+
+
+SPDR+ is SPDR at the **SPDR Rate** 3200. It has the clearest voice of the four rates. The radio shows the badge **SPDR+** for the channel. A call uses both time slots at the same time.
+
+![SPDR+](pictures/spdrplus-day.png)
+
+Time Slot 2 has the voice. Time Slot 1 has one more part:
+
+| Part | What it does |
+|---|---|
+| **Repair** | Lets the other radio repair the voice after a short loss of signal. It comes approximately a quarter of a second after its voice, so one short loss does not damage both. |
+
+That is why the other person hears the voice a quarter of a second later than with SPDR.
+
+| Channel setting | For SPDR+ |
+|---|---|
+| **SPDR Rate** | 3200. |
+| **Time Slot** | None: the call uses both. If one of them is in use, the radio displays "Channel Busy" and does not transmit. |
+| **Admit Criteria** | Both time slots must be free, whatever you select here. |
+| All other settings | The same as for SPDR. |
+
+A repeater carries only this call until it ends.
+
+### What Each One Can Do
+
+| | FM | DMR | SPDR | SPDR+ |
+|---|---|---|---|---|
+| **Encryption** | No | Yes, if you select a key | Always | Always |
+| **Group Calls and Private Calls** | No | Yes | Yes | Yes |
+| **Shows who calls** | No | Yes | Yes | Yes |
+| **Location in the call** | No | Yes | Yes | Yes |
+| **Location encrypted** | - | No | Yes | Yes |
+| **Works through a DMR repeater** | No | Yes | Yes | Yes |
+| **Time slots in use** | - | One | One | Both |
+| **Two calls on one repeater** | No | Yes | Yes | No |
+| **You can join a call late** | Yes | Yes | Yes | Yes |
+| **Battery use when you talk** | Higher | Lower | Lower | Higher |
+| **Works with radios of other makers** | Yes | Yes | Only if they have SPDR | Only if they have SPDR |
+
+The location is in the call only if **GPS** is on.
+
+FM and SPDR+ transmit all the time while you talk. DMR and SPDR transmit in one of two time slots, so approximately half of the time. That is why their battery use is lower.
 
 ## Channels
 
@@ -441,7 +686,7 @@ The channels between the old place and the new place get new numbers. The zones 
 | Field | Meaning |
 |---|---|
 | **Channel Name** | The name on the display of the radio. A maximum of 16 characters. |
-| **Channel Type** | FM (analog), DMR (digital) or SPDR. See "SPDR Channels" below. |
+| **Channel Type** | FM (analog), DMR (digital) or SPDR. See "Radio Protocols". |
 | **RX Frequency (MHz)** | The frequency on which the radio receives. |
 | **TX Frequency (MHz)** | The frequency on which the radio transmits. |
 | **Bandwidth (kHz)** | 12.5 or 25. For an analog channel. |
@@ -452,7 +697,7 @@ The channels between the old place and the new place get new numbers. The zones 
 | **Contact** | The contact that the radio calls when you press the PTT button. For a digital or SPDR channel. |
 | **RX Group List** | The list of contacts that the channel receives. For a digital or SPDR channel. |
 | **Encryption** | Off, or Key 1 to Key 12. For a digital channel. An SPDR channel must have a key, Key 1 to Key 12. |
-| **SPDR Rate** | 3200, 2400, 1600 or 1200. The voice data rate of an SPDR channel, in bits per second. The standard is 1600. See "SPDR Rate" below. |
+| **SPDR Rate** | 3200, 2400, 1600 or 1200. The voice data rate of an SPDR channel, in bits per second. The standard is 1600. See "Radio Protocols". |
 | **RX Only** | If this option is on, the radio does not transmit on this channel. |
 | **Talkaround** | The channel transmits on its RX frequency. The TX frequency stays in the codeplug. |
 | **Admit Criteria** | When the radio can transmit on this channel. See "Admit Criteria" below. |
@@ -468,29 +713,6 @@ To change one field of a channel, click it in the list. Select a value, or type 
 At the bottom of the left column, **Radio Screen Preview** shows the selected channel as the radio shows it: the name, the frequency, the mode, the Channel Power and the zone. It changes when you change the channel. The signal, the battery and calls are not shown.
 
 The radio can tune 127 MHz to 178 MHz, 190 MHz to 282 MHz and 380 MHz to 564 MHz. A frequency out of these bands is not accepted. The radio is made for 136 MHz to 174 MHz and 400 MHz to 480 MHz. Out of these two bands, it transmits with less power and receives less well.
-
-### SPDR Channels
-
-SPDR (Secure Private Digital Radio) is the private digital voice mode of the Sentinel6 firmware. An SPDR channel is always encrypted, so it must have a key. A radio can receive it only if its firmware has SPDR. The Sentinel6 firmware has it. The source is published, so other firmware can add it. The radios must have the same key in the same key number.
-
-### SPDR Rate
-
-The SPDR Rate is the voice data rate of an SPDR channel, in bits per second: 3200, 2400, 1600 or 1200. The standard is 1600. It sets only how the radio sends. A radio plays all four rates.
-
-3200 uses both time slots, so one repeater then carries only one call. See "SPDR+" below.
-
-### SPDR+
-
-SPDR+ is SPDR at the SPDR Rate 3200. It has the clearest voice of the four rates. To use it, set the **SPDR Rate** of an SPDR channel to **3200** and write the codeplug to the radio. The radio then shows the badge **SPDR+** for this channel.
-
-An SPDR+ call uses both time slots at the same time:
-
-- If one of the time slots is in use, the radio displays "Channel Busy" and does not transmit. The Admit Criteria do not change this.
-- A repeater carries only this call until it ends.
-
-The other person hears the voice about a quarter of a second later than at the other rates.
-
-For a weak signal, or for a repeater that other persons use too, select 1600.
 
 ### Admit Criteria
 
@@ -915,12 +1137,6 @@ With the option on, the time is sent at the end of a Write or a Restore. One of 
 A line about the clock does not change the result of the Write or the Restore.
 
 **NOTE:** The time zone of this computer has no effect. The radio keeps its time in UTC.
-
-## Your Position and Encryption
-
-If **GPS** is on and **Send Position on DMR** is on, the radio sends your position when you transmit on a DMR channel. This position is not encrypted, also on a channel with a key. On an SPDR channel, the position is always encrypted.
-
-To keep your position private on DMR, set **Send Position on DMR** to off.
 
 ## The Magnetic Model
 

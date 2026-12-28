@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-BSD-3-Clause-NoCommercial
 # Copyright (C) 2026 Sentinel6 Systems
-"""The UV390 home screen layout, for the Radio Screen (ui/radio_screen.py). A copy of
-the layout-values block of the firmware's layout note (firmware 1.3.67): the
-CPS does not read the firmware tree. A test compares this copy with the note when the
-firmware tree is beside the CPS, and skips otherwise.
+"""The channel screen of each radio, for the Radio Screen Preview (ui/radio_screen.py).
+
+LAYOUT_VALUES is a copy of the layout-values block of the UV390 firmware's layout note, also for the colours, which are
+the same on every radio. SCREENS has the places of the parts on each radio. The CPS does not read the firmware tree.
+Tests compare both with the firmware.
 """
 
 LAYOUT_VALUES = """\
@@ -80,3 +81,25 @@ def parse(block):
 
 
 LAYOUT = parse(LAYOUT_VALUES)
+
+
+L = LAYOUT
+
+# The places in pixels, from the top left. u: pixels for each unit (the icons). fonts: the size of each role.
+# Text at y is the top of its cell. name_room, name_y: the room of the name and the top of a name in the big size.
+SCREENS = {
+    "uv390": dict(
+        size=L["DISPLAY"], u=1, rows=(0,),
+        fonts=dict(small="6x8-regular", bold="6x8-bold", medium="8x16-bold", reduced="12x24-bold", big="16x32-bold"),
+        card=(L["CARD_X"], L["CARD_Y"], L["CARD_W"], L["CARD_H"]), radius=L["CARD_R"], edge=L["ACCENT_W"],
+        left=L["LEFT_X"], name_room=L["LEFT_ROOM"], name_y=L["NAME_Y"], line_ys=(L["NAME_LINE1_Y"], L["NAME_LINE2_Y"]),
+        freq_y=L["FREQ_Y"], column=(L["COLUMN_X"], 23, 79), column_room=(128, 27), power_y=70, skip_y=56,
+        zone_y=94, place_y=99, signal=L["SIG"]),
+    "dm32": dict(
+        size=(220, 310), u=2, rows=(0, 28),
+        fonts=dict(small="8x16-bold", bold="8x16-bold", medium="12x24-bold", reduced="16x32-bold", big="26x52-bold"),
+        card=(4, 54, 212, 158), radius=7, edge=6,
+        left=18, name_room=156, name_y=88, line_ys=(94, 122),
+        freq_y=164, column=(178, 96, 206), column_room=(179, 37), power_y=188, skip_y=164,
+        zone_y=230, place_y=237, signal=(4, 272, 212, 18)),
+}

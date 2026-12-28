@@ -278,6 +278,7 @@ def from_image(image):
         p1, sample = scan.get(z.number, cp.SCAN_DEFAULT)
         zones.append({"number": z.number, "name": z.name, "channels": list(z.channels),
                       "p1": p1, "sample": sample, "record": image[at:at + cp.ZONE_SIZE].hex()})
+    keep_p1_in_zone(zones)
     contacts = []
     for c in cp.contacts(image):
         at = cp.ADDR_CONTACTS + (c.number - 1) * cp.CONTACT_SIZE
@@ -364,9 +365,23 @@ SCAN_NO_SPACE = "The zone scan data does not fit in the radio's memory. No data 
 SCAN_LIMIT = 0x2F000                    # the block ends before this (0x2F000-0x2F003: the radio's own bytes)
 
 
+def p1_outside(zone):
+    """True: P1 is a channel that is not in the zone. The scan stays in its zone, so P1 is then Selected Channel."""
+    p1 = zone.get("p1")
+    return p1 not in (None, cp.SCAN_NONE, cp.SCAN_SELECTED) and p1 not in zone.get("channels", ())
+
+
+def keep_p1_in_zone(zones):
+    """For a codeplug that comes from a radio, a backup or a file."""
+    for zone in zones:
+        if p1_outside(zone):
+            zone["p1"] = cp.SCAN_SELECTED
+
+
 def scan_of(zone):
-    """(P1, Priority Sample Time) of a zone; a zone without them has the defaults."""
-    return tuple(zone.get(k, d) for k, d in zip(("p1", "sample"), cp.SCAN_DEFAULT))
+    """(P1, Priority Sample Time) of a zone, as they are shown and written; a zone without them has the defaults."""
+    p1, sample = (zone.get(k, d) for k, d in zip(("p1", "sample"), cp.SCAN_DEFAULT))
+    return (cp.SCAN_SELECTED if p1_outside(zone) else p1), sample
 
 
 def scan_block(zones):
@@ -630,8 +645,7 @@ def problems(lists):
         missing = [n for n in members if n not in channel_numbers]
         if missing:
             out.append("Zone %s: Channel %s is not in the Channels." % (z.get("number"), missing[0]))
-        # The radio does not check that P1 is in the zone: the CPS does not either.
-        p1, sample = scan_of(z)
+        p1, sample = z.get("p1", cp.SCAN_SELECTED), scan_of(z)[1]     # a P1 outside the zone: see scan_of()
         if not (isinstance(p1, int) and not isinstance(p1, bool)
                 and (p1 in (cp.SCAN_SELECTED, cp.SCAN_NONE) or 1 <= p1 <= CHANNELS_MAX)):
             out.append("Zone %s: The value of P1 is not permitted." % z.get("number"))

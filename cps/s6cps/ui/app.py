@@ -372,7 +372,7 @@ class Window(QtWidgets.QMainWindow):
                 self.tree_items[key].setData(0, Qt.ItemDataRole.UserRole, key)
         self.tree.expandAll()
         self.tree.currentItemChanged.connect(self.on_tree)
-        left = QtWidgets.QWidget()                  # the tree, and the Radio Screen in the space under it
+        left = QtWidgets.QWidget()                  # the tree, and the Radio Screen Preview in the space under it
         left.setObjectName("leftColumn")            # one background and one dividing line for both
         left.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         left.setFixedWidth(184)
@@ -380,8 +380,7 @@ class Window(QtWidgets.QMainWindow):
         column.setContentsMargins(0, 0, 1, 0)       # the 1 px line on the right stays visible
         column.setSpacing(0)
         column.addWidget(self.tree, 1)
-        self.radio_screen = RadioScreenPanel()
-        column.addWidget(self.radio_screen)
+        self.radio_screen = RadioScreenPanel(column, self.tree)
         across.addWidget(left)
         holder = QtWidgets.QWidget()
         frame = QtWidgets.QVBoxLayout(holder)

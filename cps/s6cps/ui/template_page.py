@@ -30,37 +30,75 @@ TABS = (("channels", "Channels", form.CHANNEL_COLUMNS, form.channel_rows, "Chann
 
 
 class RadioScreenPanel(QtWidgets.QWidget):
-    """The lower part of the left column: the selected channel as the radio shows it, at
-    the radio's real size (160 x 128), drawn by radio_screen.py."""
+    """The selected channel as the radio shows it, under the tree, drawn by radio_screen.py. The screen of a UV390
+    (160 x 128) has one pixel of the computer for each pixel of the radio. The one of a DM32 (220 x 310) is made
+    smaller: as large as the width and the space below the last line of the tree permit. On a low window it does not
+    get smaller than LEAST; the tree then scrolls, as it does with the screen of a UV390."""
 
-    def __init__(self):
+    WIDTH = 160                                 # the space across, between the margins of the column
+    LEAST = 155                                 # the lowest picture that can be read: half of the DM32 screen
+
+    def __init__(self, column, tree):
+        """`column`: the layout that holds the tree. This panel goes under it."""
         super().__init__()
-        box = QtWidgets.QVBoxLayout(self)
-        box.setContentsMargins(12, 8, 12, 12)
-        box.setSpacing(6)
-        box.addWidget(label("RADIO SCREEN PREVIEW", "section"))
+        self.tree, self.image = tree, None
+        self.box = QtWidgets.QVBoxLayout(self)
+        self.box.setContentsMargins(12, 8, 12, 8)
+        self.box.setSpacing(6)
+        self.title = label("RADIO SCREEN PREVIEW", "section")
+        self.box.addWidget(self.title)
         self.picture = QtWidgets.QLabel()
-        self.picture.setFixedSize(radio_screen.W, radio_screen.H)
-        box.addWidget(self.picture)
+        self.box.addWidget(self.picture)
         self.setVisible(False)
+        column.addWidget(self)
+        column.parentWidget().installEventFilter(self)
 
-    def show_channel(self, entry, lists, variant, night):
-        """`entry` None: nothing to show (an empty codeplug)."""
-        if entry is None:
-            self.setVisible(False)
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Type.Resize:
+            self.fit()
+        return False
+
+    def free_height(self):
+        """The height for the picture when all lines of the tree are visible."""
+        rows, item = 0, self.tree.topLevelItem(0)
+        while item is not None:
+            rows += self.tree.visualItemRect(item).height()
+            item = self.tree.itemBelow(item)
+        edges = self.tree.height() - self.tree.viewport().height()
+        margins = self.box.contentsMargins()
+        return (self.parentWidget().height() - rows - edges - margins.top() - self.title.sizeHint().height()
+                - self.box.spacing() - margins.bottom())
+
+    def fit(self):
+        """Shows the picture at the size that the window has space for."""
+        if self.image is None:
             return
-        pixels = radio_screen.draw(entry, lists, variant, night)
-        data = bytearray()
-        for p in pixels:
-            data += bytes((p & 0xFF, p >> 8 & 0xFF, p >> 16 & 0xFF, 0xFF))
-        image = QtGui.QImage(bytes(data), radio_screen.W, radio_screen.H, QtGui.QImage.Format.Format_RGB32).copy()
+        w, h = self.image.width(), self.image.height()
+        smaller = w > self.WIDTH
+        if smaller:
+            high = min(self.WIDTH * h // w, max(self.LEAST, self.free_height()))
+            w, h = round(high * w / h), high
         ratio = self.devicePixelRatioF()
-        if ratio != 1:                      # each radio pixel stays a sharp square on a scaled desktop
-            image = image.scaled(round(radio_screen.W * ratio), round(radio_screen.H * ratio),
-                                 Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation)
+        image = self.image
+        if smaller or ratio != 1:               # a screen that is not made smaller keeps its sharp squares
+            image = image.scaled(round(w * ratio), round(h * ratio), Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation if smaller
+                                 else Qt.TransformationMode.FastTransformation)
             image.setDevicePixelRatio(ratio)
+        self.picture.setFixedSize(w, h)
         self.picture.setPixmap(QtGui.QPixmap.fromImage(image))
-        self.setVisible(True)
+
+    def show_channel(self, entry, lists, variant, night, gps=False):
+        """`entry` None: nothing to show (an empty codeplug)."""
+        self.setVisible(entry is not None)
+        if entry is None:
+            return
+        w, h = radio_screen.size_of(variant)
+        data = bytearray()
+        for p in radio_screen.draw(entry, lists, variant, night, gps):
+            data += bytes((p & 0xFF, p >> 8 & 0xFF, p >> 16 & 0xFF, 0xFF))
+        self.image = QtGui.QImage(bytes(data), w, h, QtGui.QImage.Format.Format_RGB32).copy()
+        self.fit()
 
 
 class ModeDelegate(QtWidgets.QStyledItemDelegate):
@@ -1317,6 +1355,8 @@ class TemplatePage(QtWidgets.QWidget):
         if gps != self.gps:
             self.gps = gps
             self.show_settings_of(variant)
+            if redraw:
+                self.show_screen()                          # its GPS icon
         if variant == getattr(self, "power_names", None):
             return
         self.power_names = variant
@@ -1368,6 +1408,8 @@ class TemplatePage(QtWidgets.QWidget):
                                   one.value() if isinstance(one, QtWidgets.QSpinBox) else one.currentData())
         self.dim_settings()
         self.show_state()
+        if changed is self.setting_boxes["gps"]:
+            self.show_screen()                              # its GPS icon
 
     def dim_settings(self):
         """A setting that has no effect while another one is off is dimmed."""
@@ -1568,7 +1610,11 @@ class TemplatePage(QtWidgets.QWidget):
         if not 0 <= row < len(entries):
             row = 0
         panel.show_channel(entries[row] if entries else None, self.lists() if entries else {},
-                           self.radio_variant(), bool(getattr(self.host, "night", False)))
+                           self.radio_variant(), bool(getattr(self.host, "night", False)), self.gps_on())
+
+    def gps_on(self):
+        """The radio shows its GPS icon: GPS is on in this codeplug, and the radio does not say that it has none."""
+        return ((self.template or {}).get("settings") or {}).get("gps") in (st.GPS_ON, st.GPS_NMEA) and self.radio_gps() is not False
 
     @staticmethod
     def keep_scroll(t, scroll):

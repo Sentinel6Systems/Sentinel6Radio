@@ -278,7 +278,7 @@ NORMAL_MODE = ("Start the radio in normal mode:",
 UPDATE_TITLE = "Update Firmware"
 # Zone scan (firmware 1.3.18).
 SCAN_HINTS = {
-    "p1": "The first priority channel of this zone. During scan the radio checks it between the other channels. "
+    "p1": "The priority channel of this zone. During scan the radio checks it between the other channels. "
           "Selected Channel: the channel that is selected when scan starts.",
     "sample": "How often the radio checks P1 while scan stays on a call on another channel. A shorter time "
               "finds a priority call sooner, but makes more gaps in the call that you hear.",
@@ -655,8 +655,8 @@ BUILT_WITH = (
         ("pyusb and libusb", "the USB link in Firmware Update mode", "https://github.com/pyusb/pyusb"),
         ("PyInstaller", "the packaged build", "https://pyinstaller.org"),
         ("AppImage", "the one file for Linux", "https://appimage.org"),
-        ("OpenGD77 fonts, by Roger Clark VK3KYY and Daniel Caujolle-Bert F1RMB",
-         "the radio's letters in the Radio Screen (OpenGD77 licence)", None),
+        ("Terminus Font, Copyright (C) 2020 Dimitar Toshkov Zhekov",
+         "the letters of the Radio Screen Preview: Sentinel6 Mono is made from it (SIL Open Font License 1.1)", None),
         ("RadioFoundry, by the RadioFoundry Authors",
          "the read program for the backup of a DM32, and the steps of its firmware update and its restore (MIT licence)", None),
         ("Noto Sans, by the Noto Project Authors",
@@ -689,6 +689,8 @@ BUILT_WITH = (
         ("RadioFoundry, by the RadioFoundry Authors", "the source that this firmware is made from (MIT licence)",
          "https://radiofoundry.org"),
         ("Codec 2, by David Rowe", "the voice codec of SPDR (LGPL 2.1)", "https://github.com/drowe67/codec2"),
+        ("Terminus Font, Copyright (C) 2020 Dimitar Toshkov Zhekov",
+         "the letters of the screen: Sentinel6 Mono is made from it (SIL Open Font License 1.1)", None),
     )),
     ("Data", None, (
         ("World Magnetic Model, by NOAA NCEI and the British Geological Survey",

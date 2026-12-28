@@ -61,7 +61,8 @@ class Digits(unittest.TestCase):
 
 
 class Identify(unittest.TestCase):
-    def test_5w_radio_on_5w_image(self):
+    def test_each_radio_type(self):
+        # 5w radio on 5w image
         i = tyt_og.identify(FakeRadio(), BUILDS)
         self.assertEqual(i.radio_type, "tyt-mduv390-5w")
         self.assertEqual((i.radio_id, i.radio_name), (1102, "A"))
@@ -70,24 +71,12 @@ class Identify(unittest.TestCase):
         self.assertEqual(i.settings_layout, "0x4781")
         self.assertEqual(len(i.unit), 12)
         self.assertEqual(i.problems, [])
-
-    def test_10w_radio_on_10w_image(self):
+        # 10w radio on 10w image
         i = tyt_og.identify(FakeRadio(revision="UNKNOWN", built="20261211214606", mark=0xF4, radio_id=b"\x00\x00\x11\x01"), BUILDS)
         self.assertEqual(i.radio_type, "tyt-mduv390-10w")
         self.assertEqual(i.radio_id, 1101)
         self.assertTrue(i.variants_agree)
-
-    def test_the_gps_receiver(self):
-        for features, answer in ((0, None), (0x40, True), (0x80, False), (0xC0, None), (0x88, False)):
-            ident = tyt_og.identify(FakeRadio(features=features))
-            self.assertIs(ident.gps, answer, features)
-
-    def test_the_features_bit_decides_between_5_and_10_watt(self):
-        for features, variant in ((tyt_og.FEATURE_10W, "10w"), (0, "5w")):
-            self.assertEqual(tyt_og.firmware_of(BUILDS, 6, "S6-1.3.31", features), (variant, "1.3.31"))
-            self.assertEqual(tyt_og.firmware_of([], 6, "S6-9.9.9-X", features), (variant, "9.9.9-X"))
-
-    def test_radio_c_as_read_on_the_bench(self):
+        # radio c as read on the bench
         # C is a 10 W radio on the 10 W image, and its hardware mark reads 0xFF.
         i = tyt_og.identify(FakeRadio(revision="UNKNOWN", built="20261211214606", mark=0xFF,
                                       radio_id=b"\x00\x00\x11\x01"), BUILDS)
@@ -95,13 +84,23 @@ class Identify(unittest.TestCase):
         self.assertIsNone(i.variant_hardware)
         self.assertEqual(i.problems, [])
 
-    def test_wrong_image_is_a_problem_and_settles_no_type(self):
+    def test_the_features_byte(self):
+        # the gps receiver
+        for features, answer in ((0, None), (0x40, True), (0x80, False), (0xC0, None), (0x88, False)):
+            ident = tyt_og.identify(FakeRadio(features=features))
+            self.assertIs(ident.gps, answer, features)
+        # the features bit decides between 5 and 10 watt
+        for features, variant in ((tyt_og.FEATURE_10W, "10w"), (0, "5w")):
+            self.assertEqual(tyt_og.firmware_of(BUILDS, 6, "S6-1.3.31", features), (variant, "1.3.31"))
+            self.assertEqual(tyt_og.firmware_of([], 6, "S6-9.9.9-X", features), (variant, "9.9.9-X"))
+
+    def test_wrong_and_unknown_firmware(self):
+        # wrong image is a problem and settles no type
         i = tyt_og.identify(FakeRadio(revision="5f593b2", mark=0xF4), BUILDS)
         self.assertIsNone(i.radio_type)
         self.assertFalse(i.variants_agree)
         self.assertTrue(any("Wrong firmware" in p for p in i.problems))
-
-    def test_unknown_build(self):
+        # unknown build
         i = tyt_og.identify(FakeRadio(revision="abc1234"), BUILDS)
         self.assertIsNone(i.radio_type)
         self.assertTrue(any("not recognized" in p for p in i.problems))
@@ -130,15 +129,14 @@ class Identify(unittest.TestCase):
 class UsbText(unittest.TestCase):
     MAKER = "AnyRoad Technology"
 
-    def test_download_mode(self):
+    def test_each_kind(self):
+        # download mode
         alts = ["@Internal Flash  /0x0800C000/01*016Kg,01*064Kg,07*128Kg", "@SPI Flash Memory /0x00000000/16*064Kg"]
         self.assertEqual(usbscan.classify_tyt(self.MAKER, alts), model.TYT_DOWNLOAD)
-
-    def test_tyt_firmware(self):
+        # tyt firmware
         alts = ["@Internal Flash  /0x08000000/03*016Kg,01*016Kg,01*064Kg,07*128Kg", "@SPI Flash Memory /0x00000000/16*064Kg"]
         self.assertEqual(usbscan.classify_tyt(self.MAKER, alts), model.TYT_OEM)
-
-    def test_something_else(self):
+        # something else
         self.assertEqual(usbscan.classify_tyt("STMicroelectronics", ["@Internal Flash  /0x08000000/04*016Kg"]),
                          model.TYT_UNKNOWN)
         self.assertEqual(usbscan.classify_tyt(self.MAKER, []), model.TYT_UNKNOWN)
@@ -151,12 +149,12 @@ class Describe(unittest.TestCase):
     def test_nothing(self):
         self.assertEqual(detect.describe(model.ScanResult()).state, detect.NONE)
 
-    def test_two_radios_are_not_opened(self):
+    def test_what_is_not_opened(self):
+        # two radios are not opened
         scan = model.ScanResult(devices=[self.dev(model.OUR_FIRMWARE, "a"), self.dev(model.OUR_FIRMWARE, "b")])
         st = detect.describe(scan, open_link=lambda port: self.fail("must not open a radio"))
         self.assertEqual(st.state, detect.PROBLEM)
-
-    def test_download_mode_is_not_opened(self):
+        # download mode is not opened
         scan = model.ScanResult(devices=[self.dev(model.TYT_DOWNLOAD)])
         st = detect.describe(scan, open_link=lambda port: self.fail("must not open a radio"))
         self.assertEqual(st.state, detect.ATTENTION)

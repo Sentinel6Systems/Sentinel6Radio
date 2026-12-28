@@ -37,13 +37,13 @@ display libraries (X11, xcb, xkbcommon), GLib, fontconfig, FreeType and OpenSSL.
 They are not changed. Their licence texts are in the AppImage, in the folder
 `usr/share/doc`. To see them, start the AppImage with `--appimage-extract`.
 
-## The radio's fonts
+## The letters of the radio
 
-The Radio Screen draws with four fonts of the radio (s6cps/devices/radio_fonts.py).
-Their glyph data is copied unchanged from the OpenGD77 firmware
-(HX8353E_charset.h), Copyright (C) 2019-2025 Roger Clark, VK3KYY / G4KYF and
-Daniel Caujolle-Bert, F1RMB. It has the OpenGD77 licence: BSD 3-clause with a
-clause that forbids commercial use. The full notice is at the top of that file.
+The Radio Screen Preview draws with Sentinel6 Mono, the letters of the radio
+(s6cps/devices/radio_fonts.py), Copyright (C) 2026 Sentinel6 Systems. It is made
+from Terminus Font 4.49.1, Copyright (C) 2020 Dimitar Toshkov Zhekov, with
+Reserved Font Name "Terminus Font". The font has the SIL Open Font License 1.1.
+The full text is in `licenses/firmware/Sentinel6-Mono-OFL.txt`.
 
 ## The World Magnetic Model
 

@@ -94,6 +94,12 @@ class Check(Case):
         for mark in ("draft", "prerelease"):
             self.assertIsNone(cu.check(self.github({NAME % "1.6.0": None}, **{mark: True})))
 
+    def test_new_files_with_the_same_version(self):
+        """A second program 1.5.1 on the page: a program 1.5.1 says that it is the newest, and refuses the file."""
+        name = NAME % "1.5.1"
+        self.assertIsNone(cu.check(self.github({name: None, name + ".sig": sig("1.5.1")})))
+        self.assertEqual(self.asked, [API])
+
     def test_a_signature_that_is_not_correct(self):
         name = NAME % "1.6.0"
         for bad in (None, b"", b"x", sig()[:-3], sig("1.5.0"), sig("1.6.1"), sig(system="windows-x86_64"),
