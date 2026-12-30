@@ -144,3 +144,13 @@ s6PttBusy_t s6PttBusyWait(bool pttDown, bool channelBusy)
 
 	return (channelBusy ? S6_PTT_BUSY_HOLD : S6_PTT_BUSY_KEY_UP);
 }
+
+s6PttWake_t s6PttWakeStep(bool pttDown, bool triesRun, bool failed)
+{
+	if (failed)
+	{
+		return S6_PTT_WAKE_NO_REPEATER;
+	}
+
+	return ((triesRun && (pttDown == false)) ? S6_PTT_WAKE_TRY : S6_PTT_WAKE_GO_ON);
+}

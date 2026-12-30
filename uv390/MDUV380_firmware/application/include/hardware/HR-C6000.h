@@ -126,6 +126,10 @@ void HRC6000SetDmrRxGain(int8_t gain);
 void HRC6000SetDmrAGCGain(int8_t gain);
 void HRC6000ClearIsWakingState(void);
 int HRC6000GetIsWakingState(void);
+void HRC6000WakeCallReset(void); // S6 1.5.3 (spec 4.5): a repeater that does not answer, or only after PTT was let go
+void HRC6000WakeHoldBackCall(bool pttUp);
+bool HRC6000WakeTriesRun(void);
+bool HRC6000WakeWithoutCall(void);
 void HRC6000ClearActiveDMRID(void);
 bool HRC6000CheckTalkGroupFilter(void);
 void HRC6000SetMicGainDMR(uint8_t gain);

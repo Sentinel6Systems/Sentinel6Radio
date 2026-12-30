@@ -49,7 +49,7 @@
 // S6 1.3.56 TEST-ONLY: the random generator image (never transmits, never installed for use; Makefile S6_RNG_DIAG)
 #define TYT_FIRMWARE_VERSION "1.3.56-RNGD2"
 #else
-#define TYT_FIRMWARE_VERSION "1.5.2" // shown on the power-on screen and sent to the CPS as "S6-" + this text
+#define TYT_FIRMWARE_VERSION "1.5.3" // shown on the power-on screen and sent to the CPS as "S6-" + this text
 #endif
 #endif
 

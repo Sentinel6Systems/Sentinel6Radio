@@ -60,6 +60,11 @@ bool s6PttDenyIsSounding(const s6PttDeny_t *d);                         // the n
 typedef enum { S6_PTT_BUSY_HOLD = 0, S6_PTT_BUSY_KEY_UP, S6_PTT_BUSY_GIVE_UP } s6PttBusy_t;
 s6PttBusy_t s6PttBusyWait(bool pttDown, bool channelBusy);
 
+// S6 1.5.3 (spec 4.5): a repeater that sleeps. Let go or held, all the tries to wake it are made; when none is answered the
+// text and the tone come once. pttDown: as the TX screen counts it (a press made again after the release does not count).
+typedef enum { S6_PTT_WAKE_GO_ON = 0, S6_PTT_WAKE_TRY, S6_PTT_WAKE_NO_REPEATER } s6PttWake_t;
+s6PttWake_t s6PttWakeStep(bool pttDown, bool triesRun, bool failed);
+
 /*
  * S6 1.3.37: on an SPDR channel a PTT release
  * shorter than S6_PTT_HOLD_MS does not end the call. A weak or bouncing press (chatter) stays one call: no new key-up,

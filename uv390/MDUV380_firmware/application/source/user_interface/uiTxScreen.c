@@ -213,6 +213,7 @@ static void txScreenKeyUp(int radioMode)
 	LedWrite(LED_RED, 1);
 
 	HRC6000ClearIsWakingState();
+	HRC6000WakeCallReset();
 	if (soundMelodyIsPlaying())
 	{
 		soundStopMelody(); // a tone that still sounds ends here
@@ -587,6 +588,28 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		}
 		pttWasReleased = s6PttRekey.released;
 
+		// S6 1.5.3 (spec 4.5): a repeater that sleeps: PTT let go early ends nothing before all the tries are made. If the
+		// repeater answers while PTT is up (also in the hold of an SPDR call), no call starts.
+		if (trxTransmissionEnabled && (radioMode == RADIO_MODE_DIGITAL))
+		{
+			HRC6000WakeHoldBackCall((pttDown == false) || s6PttRekey.released);
+
+			switch (s6PttWakeStep(((ev->buttons & BUTTON_PTT) != 0), HRC6000WakeTriesRun(), (HRC6000GetIsWakingState() == WAKING_MODE_FAILED)))
+			{
+				case S6_PTT_WAKE_NO_REPEATER: // nothing of the call was sent
+					trxTransmissionEnabled = false;
+					menuTxScreenHandleTxTermination(ev, TXSTOP_NO_REPEATER);
+					s6TotShown(&s6Tot, ev->time);
+					return MENU_STATUS_SUCCESS;
+
+				case S6_PTT_WAKE_TRY:
+					return MENU_STATUS_SUCCESS;
+
+				default:
+					break;
+			}
+		}
+
 		// Got an event, or
 		if (ev->hasEvent || // PTT released,
 				( ((ev->buttons & BUTTON_PTT) == 0) ||
@@ -595,15 +618,6 @@ menuStatus_t menuTxScreen(uiEvent_t *ev, bool isFirstRun)
 		{
 			handleEvent(ev);
 			m = ev->time;
-		}
-		else
-		{
-			if ((HRC6000GetIsWakingState() == WAKING_MODE_FAILED) && trxTransmissionEnabled)
-			{
-				trxTransmissionEnabled = false;
-				menuTxScreenHandleTxTermination(ev, TXSTOP_TIMEOUT); // the repeater did not wake: nothing of the call was sent
-				s6TotShown(&s6Tot, ev->time);
-			}
 		}
 	}
 	return MENU_STATUS_SUCCESS;
@@ -683,6 +697,10 @@ static void txScreenStopSending(void)
 	}
 	else
 	{
+		if (HRC6000WakeWithoutCall())
+		{
+			endToneDue = false; // S6 1.5.3: the repeater answered too late: no call was sent
+		}
 		HRC6000ClearIsWakingState();
 
 		if (isShowingLastHeard)
@@ -755,6 +773,7 @@ static void txScreenFinish(void)
 	s6SpdrTxEnd(); // the DMR side has finished: no SPDR call is left set up (the TX gate is closed)
 #endif
 	HRC6000ClearIsWakingState();
+	HRC6000WakeCallReset();
 	txScreenClose();
 }
 
@@ -912,6 +931,12 @@ void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason
 #endif
 
 			break;
+
+		case TXSTOP_NO_REPEATER: // S6 1.5.3 (spec 2.8, 4.5): the colors and the box of "Timeout"
+			displayThemeApply(THEME_ITEM_FG_WARNING_NOTIFICATION, THEME_ITEM_BG_NOTIFICATION);
+			displayPrintCentered(((DISPLAY_SIZE_Y / 2) - 26), "No", FONT_SIZE_4);
+			displayPrintCentered(((DISPLAY_SIZE_Y / 2) + 2), "Repeater", FONT_SIZE_4);
+			break;
 	}
 
 #if !defined(PLATFORM_GD77S)
@@ -922,9 +947,13 @@ void menuTxScreenHandleTxTermination(uiEvent_t *ev, txTerminationReason_t reason
 
 	// S6 1.3.21: a refused PTT gives the channel busy tone until PTT is let go (functions/s6_ptt.c,
 	// played from the main loop); a timeout gives its own melody first
-	if (reason == TXSTOP_TIMEOUT)
+	if ((reason == TXSTOP_TIMEOUT) || (reason == TXSTOP_NO_REPEATER))
 	{
 		soundSetMelody(MELODY_TX_TIMEOUT_BEEP);
+	}
+	if (reason == TXSTOP_NO_REPEATER)
+	{
+		return; // S6 1.5.3 (spec 5): this tone stops by itself, also with PTT held
 	}
 	s6PttDenyRefused(&s6PttDeny, ticksGetMillis());
 }

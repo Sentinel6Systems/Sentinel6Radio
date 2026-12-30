@@ -341,6 +341,7 @@ extern const int DBM_LEVELS[16];
 typedef enum
 {
 	TXSTOP_TIMEOUT,
+	TXSTOP_NO_REPEATER, // S6 1.5.3 (spec 4.5): no repeater answered the wake-up signal
 	TXSTOP_RX_ONLY,
 	TXSTOP_CHANNEL_BUSY, // TYT project: refused by the Admit Criteria of the channel
 	TXSTOP_NO_KEY // TYT project: the channel is set to a key that is not in the radio

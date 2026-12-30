@@ -390,6 +390,9 @@ static volatile bool spdrRestartRefused = false; // S6 1.5.2: an SPDR call that 
 // S6 1.3.42: this transmission is set up (DMR_STATE_TX_START_1 passed) and whether it is encrypted, for the key icon
 static volatile bool txArmed = false;
 static volatile bool txArmedEncrypted = false;
+// S6 1.5.3 (spec 4.5): a repeater was asked to wake and PTT is up: its answer starts no call (read in the interrupt)
+static volatile bool wakeCallHeldBack = false;
+static volatile bool wakeCallStarted = false; // the call of this key-up has begun (hrc6000TransitionToTx)
 
 uint8_t getCurrentTATxFlag(void)
 {
@@ -1635,6 +1638,7 @@ static void hrc6000TransitionToTx(void)
 	SPI0WritePageRegByte(0x04, 0x22, 0x86); // Start Vocoder Encode, I2S mode
 	SPI0WritePageRegByte(0x04, 0x41, 0x00); // Do nothing on the next TS
 
+	wakeCallStarted = true;
 	slotState = DMR_STATE_TX_START_1;
 	hrc.txSequence = 0;
 	txArmed = false; // S6 1.3.42
@@ -1805,7 +1809,7 @@ void hrc6000TimeslotInterruptHandler(void)
 					if (((hrc.isWaking == WAKING_MODE_NONE) || (hrc.isWaking == WAKING_MODE_AWAKEN)) && (hrc.tsDisagreed == 0) && (hrc.tsAgreed > TS_STABLE_THRESHOLD))
 					{
 						// Opposite TS is currently active, start transmitting on the next one, otherwise wait for the next call
-						if (tsMatches == false)
+						if ((tsMatches == false) && (wakeCallHeldBack == false))
 						{
 							hrc.tsLockedTS = !hrc.timeCode;
 
@@ -4008,6 +4012,37 @@ void HRC6000ClearIsWakingState(void)
 int HRC6000GetIsWakingState(void)
 {
 	return hrc.isWaking;
+}
+
+// S6 1.5.3 (spec 4.5): before a key-up, and when the TX screen has finished
+void HRC6000WakeCallReset(void)
+{
+	wakeCallHeldBack = false;
+	wakeCallStarted = false;
+}
+
+// S6 1.5.3 (spec 4.5): every tick of the TX screen while it wants to send. Only once a repeater was asked to wake: a call
+// on a repeater that is on the air already starts as before
+void HRC6000WakeHoldBackCall(bool pttUp)
+{
+	wakeCallHeldBack = (pttUp && (hrc.isWaking != WAKING_MODE_NONE));
+}
+
+// S6 1.5.3 (spec 4.5): the tries to wake the repeater run, or are about to start (hrc6000Tick, within 1 ms). The slot state
+// is read first: the start of the tries sets isWaking before it
+bool HRC6000WakeTriesRun(void)
+{
+	bool idle = (slotState == DMR_STATE_IDLE);
+	int waking = hrc.isWaking;
+
+	return ((currentRadioDevice->trxDMRModeTx == DMR_MODE_RMO) &&
+			((waking == WAKING_MODE_WAITING) || (idle && (waking == WAKING_MODE_NONE))));
+}
+
+// S6 1.5.3 (spec 4.5): the repeater was asked to wake, and no call has begun
+bool HRC6000WakeWithoutCall(void)
+{
+	return ((hrc.isWaking != WAKING_MODE_NONE) && (wakeCallStarted == false));
 }
 
 
