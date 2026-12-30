@@ -556,6 +556,8 @@ static void refusal_screen(const layout_t *l, const char *text, bool timeout)
 		return;
 	}
 	str_copy(first, (size_t)(space - text) + 1 < sizeof(first) ? (size_t)(space - text) + 1 : sizeof(first), text);
+	if (gfx_text_width(f, space + 1) > l->w - 12 * l->scale)
+		f = l->reduced;		// "Repeater" on the narrow screen: the big font is as wide as the box, as for "Powering"
 	centre(f, 0, l->w, mid - f->h, first, c);
 	centre(f, 0, l->w, mid, space + 1, c);
 }

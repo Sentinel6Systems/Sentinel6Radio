@@ -6,6 +6,6 @@
 #ifndef S6_VERSION_H
 #define S6_VERSION_H
 
-#define S6_FIRMWARE_VERSION	"1.5.1"
+#define S6_FIRMWARE_VERSION	"1.5.2"
 
 #endif

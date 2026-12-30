@@ -54,6 +54,10 @@ static bool about;			// About is up: the brand screen
 static const radio_view_t *seen;	// the view of the last pass, for the menu's keys
 static const char *note;
 static const char unlocked_note[] = "Unlocked";	// a full screen, the other notes are a box
+// "No Repeater" is up: as long as its tone, after a tap as while PTT is held (refusal_stays)
+static bool no_rpt, no_rpt_read;	// no_rpt_read: no_rpt_seen is the radio's count
+static uint8_t no_rpt_seen;
+static uint32_t no_rpt_until;
 static bool note_deny;			// it is a refused PTT's text, which stays after PTT is let go
 static uint8_t deny_seen;		// the refusal of the last pass (tx_deny_t)
 static bool card_held;			// the CALL card is up after its call
@@ -306,7 +310,6 @@ static const char *refusal(const channel_t *c, uint8_t why)
 	case TXDENY_INHIBIT:
 		return "TX Inhibit";
 	case TXDENY_TIMEOUT:
-	case TXDENY_NO_REPEATER:	// it did not wake: the UV390 ends that as a time-out
 		return "Timeout";
 	case TXDENY_AES_KEY:
 	case TXDENY_AES_WAIT:	// the key can't be used yet: no start number is ready
@@ -630,8 +633,8 @@ void ui_s6_draw(const radio_view_t *v, const ui_state_t *s)
 	uint32_t held = s6_keys_unlock_held(&unlock, now);
 	h.lock_card = s->locked && (held != 0 || lock_until != 0);
 	h.unlock = (uint16_t)(held >= S6_UNLOCK_MS ? 1000u : held * 1000u / S6_UNLOCK_MS);
-	h.refusal = v->state == RS_TX_DENIED ? refusal(&v->ch, v->tx_deny) : NULL;
-	h.refusal_timeout = v->tx_deny == TXDENY_TIMEOUT || v->tx_deny == TXDENY_NO_REPEATER;
+	h.refusal = no_rpt ? "No Repeater" : v->state == RS_TX_DENIED ? refusal(&v->ch, v->tx_deny) : NULL;
+	h.refusal_timeout = no_rpt || v->tx_deny == TXDENY_TIMEOUT;
 	h.message = note;
 	h.unlocked = note == unlocked_note;
 	h.volume_shown = vol_drawn = vol_shown;
@@ -678,7 +681,7 @@ void ui_s6_init(void)
 	ui_s6_display_init();
 	apo_note = apo_off = false;
 	note = NULL;
-	note_deny = false;
+	note_deny = no_rpt = no_rpt_read = false;
 	apo_use = 0;
 	off_shown = off_drawn = false;
 	flat_shown = flat_drawn = false;
@@ -1000,6 +1003,14 @@ static bool scans(const radio_view_t *v)
 	return v->s6scan.run || (v->scan != 0 && v->scan != 3);	// 3: dual watch
 }
 
+// The refused PTT's tone was asked for by the screens, and it goes on until the radio core gets PTT's release. PTT let go
+// before the press came here: the core had that release before the tone, so it gets it again
+static void deny_let_go(void)
+{
+	if (!input_down(ACT_PTT))
+		radio_req_ptt(false);
+}
+
 // A key while the box is up. PTT: with Private Calls "PTT" it says Yes and the over goes to the caller; with "On"
 // it is refused (UV390 applicationMain.c:1132-1141). The monitor button stays the radio's
 static bool pc_key(const input_event_t *ev)
@@ -1014,6 +1025,7 @@ static bool pc_key(const input_event_t *ev)
 				radio_req_ptt(false);
 		} else if (ev->gesture == GESTURE_DOWN) {
 			ui_s6_tone(BEEP_TX_DENY);	// refused, with the tone every refused PTT has
+			deny_let_go();
 		}
 		return true;
 	}
@@ -1279,7 +1291,7 @@ bool ui_s6_screen_draw(void)
 		}
 	} else if (boot != BOOT_NONE) {
 		boot_draw();
-	} else if (seen != NULL && sending(seen)) {
+	} else if (seen != NULL && (no_rpt || sending(seen))) {
 		return false;		// the over's card, on the home screen
 	} else if (about) {
 		boot_draw();
@@ -1424,15 +1436,26 @@ static void say_short(const char *s)
 }
 
 // The text of a refused PTT goes with PTT, after a quick tap with its tone, which is 450 ms at least (the
-// UV390's S6_PTT_DENY_MIN_MS). "Timeout" of a repeater that did not wake stays as long as its tone. Gone when the radio
-// sends
+// UV390's S6_PTT_DENY_MIN_MS). Gone when the radio sends. "No Repeater" is not PTT's: it comes when the last try to wake the
+// repeater is over, and goes with its tone (8 x 60 ms), PTT held or not
 static void refusal_stays(const radio_view_t *v)
 {
 	uint8_t why = v->state == RS_TX_DENIED ? v->tx_deny : (uint8_t)TXDENY_NONE;
 
+	if (no_rpt_read && v->no_repeater != no_rpt_seen) {
+		no_rpt = true;
+		no_rpt_until = now + 500;
+		note = NULL;
+		ui_dirty();
+	} else if (no_rpt && (v->state == RS_TX || (int32_t)(now - no_rpt_until) >= 0)) {
+		no_rpt = false;
+		ui_dirty();
+	}
+	no_rpt_read = true;
+	no_rpt_seen = v->no_repeater;
 	if (why != deny_seen && why != TXDENY_NONE && refusal(&v->ch, why) != NULL && refusal(&v->ch, why)[0] != 0) {
 		say(refusal(&v->ch, why));
-		note_until = now + (why == TXDENY_TIMEOUT || why == TXDENY_NO_REPEATER ? 500 : 450);
+		note_until = now + (why == TXDENY_TIMEOUT ? 500 : 450);
 		note_deny = true;
 	} else if ((note_deny || note == unlocked_note) && v->state == RS_TX) {
 		note = NULL;
@@ -1838,6 +1861,7 @@ static void run(const radio_view_t *v, s6_cmd_t c, bool side)
 
 	if (note_deny)
 		note = NULL;		// a refused PTT's text ends with the next key
+	no_rpt = false;
 	if (c.id != S6_CMD_DIGIT && c.id != S6_CMD_GREEN && c.id != S6_CMD_RED && c.id != S6_CMD_CLICK && c.id != S6_CMD_ERROR &&
 	    !(c.id == S6_CMD_FREQUENCY && c.arg < 0)) {
 		number = 0;		// any other key that does something drops what was being typed
@@ -2003,6 +2027,7 @@ static void click(const radio_view_t *v, const input_event_t *ev, s6_cmd_t c)
 void ui_s6_ptt_locked(void)
 {
 	radio_req_beep(BEEP_TX_DENY);
+	deny_let_go();
 	lock_until = now + NOTE_MS;
 	ui_dirty();
 }

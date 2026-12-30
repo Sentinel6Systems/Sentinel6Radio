@@ -496,6 +496,7 @@ typedef struct {
 typedef struct {
 	radio_state_t state;
 	uint8_t tx_deny;	// tx_deny_t, while RS_TX_DENIED
+	uint8_t no_repeater;	// counts wake-ups that no repeater answered, PTT held or let go
 	// Why the channel can't send DMR data now (tx_deny_t, TXDENY_NONE: it can), asked before a send so the user sees
 	// the reason instead of a send that never went: data_deny for signaling (radio check, call alert), packet_deny for
 	// packet data (text, positions), which the channel's encryption can also hold back

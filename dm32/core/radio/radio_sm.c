@@ -2187,13 +2187,16 @@ static void deny(radio_sm_t *sm, uint8_t reason)
 	}
 	sm->view.state = RS_TX_DENIED;
 	sm->view.tx_deny = reason;
+	if (reason == TXDENY_NO_REPEATER) {
+		sm->view.no_repeater++;
+	}
 	sm->view.tot_warning = false;
 	deny_led_start(sm);
 	outputs(sm);
 	changed(sm);
 #if CONFIG_S6_TONES
 	(void)audible;		// every refusal sounds, for as long as PTT is held
-	// (a repeater that did not wake is the UV390's time-out: uiTxScreen.c, WAKING_MODE_FAILED)
+	// (the time-out and a repeater that did not wake have a tone of their own, which ends by itself)
 	beep(sm, reason == TXDENY_TIMEOUT || reason == TXDENY_NO_REPEATER ? BEEP_TIMEOUT : BEEP_TX_DENY);
 	if (!sm->ptt) {
 		beep_deny_end();
@@ -3448,9 +3451,14 @@ static void dmr_follow(radio_sm_t *sm, uint32_t now_ms)
 			dmr_set_timeslot(sm, ts, sm->hotspot);
 		}
 		if (cv->tx_error == DMR_TX_ERR_NO_REPEATER && !data) {	// a data sender hears about its own failure
-			// A short press goes on waking the repeater after the release: its failure still gets the deny tone and
-			// the deny flash
+			// A short press goes on waking the repeater after the release: its failure still gets its tone and the deny
+			// flash
+			sm->view.no_repeater++;
+#if CONFIG_S6_TONES
+			beep(sm, BEEP_TIMEOUT);	// one that ends by itself: PTT is up already
+#else
 			beep(sm, BEEP_TX_DENY);
+#endif
 			deny_led_start(sm);
 #if CONFIG_DMR_ROAMING
 			roam_trigger(&sm->roam, ROAM_WHY_TX_FAIL);
@@ -3486,10 +3494,12 @@ static void dmr_follow(radio_sm_t *sm, uint32_t now_ms)
 #if CONFIG_S6_TONES
 	early = early && !s6_permit_on_air(sm);
 #endif
-	uint8_t permit = early ? BEEP_TX_PERMIT_SHORT : BEEP_TX_PERMIT;
 	if (cv->wake_admits != sm->dmr_wake_admits) {
 		sm->dmr_wake_admits = cv->wake_admits;
-		permit_play(sm, permit);	// a short press: the repeater woke after PTT was let go
+#if !CONFIG_S6_TONES		// S6: silent, there is no call that the user could talk in
+		// A short press: the repeater woke after PTT was let go
+		permit_play(sm, early ? BEEP_TX_PERMIT_SHORT : BEEP_TX_PERMIT);
+#endif
 	}
 	if (cv->permit_seq != sm->dmr_permit_seq) {
 		sm->dmr_permit_seq = cv->permit_seq;

@@ -12,12 +12,12 @@ In this folder:
 The image has no voice codec for DMR. An image from this build is not an update
 package, and Sentinel6 CPS cannot install it.
 
-To get the same bytes as release 1.5.1, give the values of that release:
+To get the same bytes as release 1.5.2, give the values of that release:
 
-    make -j4 GITVERSION=73101334 GITDIRTY= RFOUNDRY_GIT_TIME=1798428241 BUILD_SOURCE=unknown
+    make -j4 GITVERSION=3eb9d553 GITDIRTY= RFOUNDRY_GIT_TIME=1798643873 BUILD_SOURCE=unknown
 
 The SHA-256 of that file is
-`722723f47d3c2c21339466ec321356ce75be0e6d2f622f66e4e3443458da5c52`.
+`1bb6e67230e24ea3e5b83ee2b04225c466acacdeacd8ed0e5cf7ded5c69c88fd`.
 
 Only the files that are in the DM32 firmware are here. The comments name some files
 and documents that belong to RadioFoundry, such as `docs/spec/...`. You find those in
