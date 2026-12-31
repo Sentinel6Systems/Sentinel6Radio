@@ -71,14 +71,21 @@ the Internet for you.
 More information: [Sentinel6 CPS](cps/README.md) and
 [the firmware for the UV390](uv390/README.md).
 
+## Next release: Sentinel6 CPS 1.5.2
+
+Target date: January 13, 2027. This date can change.
+
+- Support for the Radioddity DB25-D PRO, a mobile radio.
+- **Check for New Firmware** in the Help menu: get the newest firmware for all
+  supported radios without a radio connected.
+
 ## Road map
 
 These are plans. They can change.
 
 | Plan | Version |
 |---|---|
-| Support for the Radioddity DB25-D PRO, a mobile radio | Sentinel6 CPS 1.5.2 |
-| P25 Phase 1 and M17 | 1.6.0 |
+| P25 Phase 1 | 1.6.0 |
 | A stand-alone repeater mode, for a radio on a hilltop | Later |
 
 ## Safety and trust
