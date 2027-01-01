@@ -73,11 +73,22 @@ More information: [Sentinel6 CPS](cps/README.md) and
 
 ## Next release: Sentinel6 CPS 1.5.2
 
+These are plans. They can change.
+
+- New firmware for the UV390 and the DM-32UV, with improvements to the scan.
+- A stand-alone repeater mode for the DM-32UV, for a radio on a hilltop.
+- **Channel Lock**: lock a channel, so that its settings cannot be changed on
+  the radio.
+- A PIN for the radio, and No Beep for a channel.
+- Basic and Advanced mode.
+- **Check for New Firmware** in the Help menu: get the newest firmware for all
+  supported radios without a radio connected.
+
+## After that: Sentinel6 CPS 1.5.3
+
 Target date: January 13, 2027. This date can change.
 
 - Support for the Radioddity DB25-D PRO, a mobile radio.
-- **Check for New Firmware** in the Help menu: get the newest firmware for all
-  supported radios without a radio connected.
 
 ## Road map
 
@@ -85,8 +96,7 @@ These are plans. They can change.
 
 | Plan | Version |
 |---|---|
-| P25 Phase 1 | 1.6.0 |
-| A stand-alone repeater mode, for a radio on a hilltop | Later |
+| Text messages | Later |
 
 ## Safety and trust
 
